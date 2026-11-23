@@ -1514,6 +1514,151 @@ function tilingSummary(rooms, items, tiles) {
   });
   return { zones, totals: Object.values(totals) };
 }
+// --- Calepinage automatique du sol : dispositions générées avec les carreaux cochés du catalogue (pose droite, rotation 0°) ---
+const AUTO_STYLES = [["semis", "Semis d'accents"], ["kal", "Kaléidoscope"], ["damier", "Damier"], ["bandes", "Bandes"], ["diag", "Diagonales"], ["rosace", "Rosace centrale"], ["cadre", "Cadre"], ["tapis", "Tapis"], ["alea", "Aléatoire maîtrisé"]];
+// Cases (c, r) du sol couvertes par la pièce, avec anneaux depuis les murs ; offX/offY = point de départ de la pose.
+function autoFloorLayout(room, tile) {
+  const V = room.vertices, j = tile.joint / 10, tw = tile.w + j, th = tile.h + j, mod = (a, b) => ((a % b) + b) % b;
+  const xs = V.map((v) => v.x), ys = V.map((v) => v.y), bx0 = Math.min(...xs), bx1 = Math.max(...xs), by0 = Math.min(...ys), by1 = Math.max(...ys);
+  const cxm = (bx0 + bx1) / 2, cym = (by0 + by1) / 2, N = 6;
+  function build(offX, offY) {
+    const raw = [];
+    for (let r = Math.floor((offY - by1 - tile.h - j) / th) - 1; r <= Math.ceil((offY - by0 + th) / th) + 1; r++) {
+      for (let c = Math.floor((bx0 - offX - tw) / tw); c <= Math.ceil((bx1 - offX) / tw); c++) {
+        const x0 = c * tw + j / 2 + offX, y0 = offY - r * th - j / 2 - tile.h;
+        if (x0 > bx1 || x0 + tile.w < bx0 || y0 > by1 || y0 + tile.h < by0) continue;
+        let n = 0;
+        for (let a = 0; a < N; a++) for (let b = 0; b < N; b++) if (pointInPoly({ x: x0 + ((a + 0.5) / N) * tile.w, y: y0 + ((b + 0.5) / N) * tile.h }, V)) n++;
+        if (n) raw.push({ c, r, x: x0, y: y0, frac: n / (N * N) });
+      }
+    }
+    let sl = 0, cut = 0; raw.forEach((q) => { if (q.frac < 0.96) { cut++; if (q.frac < 0.22) sl++; } });
+    return { raw, score: sl * 30 + cut };
+  }
+  const xo = [mod(cxm - tile.w / 2 - j / 2, tw), mod(cxm, tw), 0], yo = [mod(cym + j / 2 + tile.h / 2, th), mod(cym - j / 2, th), 0];
+  let best = null, offX = 0, offY = 0;
+  xo.forEach((ox) => yo.forEach((oy) => { const b = build(ox, oy); if (!best || b.score < best.score - 1e-9) { best = b; offX = ox; offY = oy; } }));
+  const raw = best.raw;
+  if (!raw.length || raw.length > 3000) return null;
+  const cmin = Math.min(...raw.map((q) => q.c)), cmax = Math.max(...raw.map((q) => q.c)), rmin = Math.min(...raw.map((q) => q.r)), rmax = Math.max(...raw.map((q) => q.r));
+  const cols = cmax - cmin + 1, rows = rmax - rmin + 1, cells = [];
+  for (let gr = 0; gr < rows; gr++) for (let gc = 0; gc < cols; gc++) cells.push({ gr, gc, inRoom: false, ring: -1, dx: 0, dy: 0, dir: 0 });
+  raw.forEach((q) => {
+    const gc = q.c - cmin, gr = rmax - q.r, k = cells[gr * cols + gc];
+    Object.assign(k, { inRoom: true, c: q.c, r: q.r, x: q.x, y: q.y, cut: q.frac < 0.96, dx: (q.x + tile.w / 2 - cxm) / tw, dy: (q.y + tile.h / 2 - cym) / th });
+  });
+  const d8 = [[-1, -1], [-1, 0], [-1, 1], [0, -1], [0, 1], [1, -1], [1, 0], [1, 1]], get = (r, c) => (r < 0 || c < 0 || r >= rows || c >= cols ? null : cells[r * cols + c]);
+  const out = (r, c) => { const n = get(r, c); return !n || !n.inRoom; }, q = [];
+  cells.forEach((k) => {
+    if (!k.inRoom) return;
+    for (let z = 0; z < 8; z++) if (out(k.gr + d8[z][0], k.gc + d8[z][1])) { k.ring = 0; q.push(k); break; }
+    let d = -1;
+    if (out(k.gr - 1, k.gc)) d = 0; else if (out(k.gr, k.gc + 1)) d = 1; else if (out(k.gr + 1, k.gc)) d = 2; else if (out(k.gr, k.gc - 1)) d = 3;
+    k.dir = d < 0 ? 0 : d;
+  });
+  for (let h = 0; h < q.length; h++) for (let z = 0; z < 8; z++) { const n = get(q[h].gr + d8[z][0], q[h].gc + d8[z][1]); if (n && n.inRoom && n.ring < 0) { n.ring = q[h].ring + 1; q.push(n); } }
+  return { cells, cols, rows, offX, offY, tile, bx0, bx1, by0, by1 };
+}
+// Affecte un carreau (id du catalogue) et une orientation (quarts de tour) à chaque case, selon un style et une graine.
+function autoGen(style, seed, L, P, square) {
+  const R = seededRng(seed), pick = (a) => a[Math.floor(R() * a.length)], cells = L.cells, cl = L.cols, out = new Array(cells.length).fill(null);
+  const shuffle = (a) => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(R() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+  const par = (n) => ((n % 2) + 2) % 2, KMAP = [[0, 1], [3, 2]];
+  const T = (id, r) => ({ id, r: square ? (((r || 0) % 4) + 4) % 4 : par(r || 0) * 2 });
+  const inR = (f) => cells.forEach((c, i) => { out[i] = c.inRoom ? f(c, i) : null; });
+  const other = (x) => (P.length > 1 ? pick(P.filter((y) => y !== x)) : x);
+  const nbr = (c, dr, dc) => { const r = c.gr + dr, k = c.gc + dc; return r < 0 || k < 0 || r >= L.rows || k >= cl ? null : out[r * cl + k]; };
+  const kal = (c, a, b) => { const s = Math.floor(c.dx + 1e-6), t = Math.floor(c.dy + 1e-6); return T(par(Math.floor(s / 2) + Math.floor(t / 2)) ? b : a, KMAP[par(t)][par(s)]); };
+  const sprinkle = (base, ids, dens) => cells.forEach((c, i) => {
+    if (!c.inRoom) { out[i] = null; return; }
+    let t = T(base, 0);
+    if (!c.cut && c.ring > 0 && R() < dens && [[-1, 0], [0, -1], [-1, -1], [-1, 1]].every((d) => { const n = nbr(c, d[0], d[1]); return !n || n.id === base; })) t = T(pick(ids), Math.floor(R() * 4));
+    out[i] = t;
+  });
+  const seq = (n) => { const s = []; for (let i = 0; i < n; i++) s.push(i && P.length > 1 ? pick(P.filter((x) => x !== s[i - 1])) : pick(P)); return s; };
+  const a0 = pick(P), b0 = other(a0), acc = P.length > 1 ? P.filter((x) => x !== a0) : P;
+  if (P.length === 1 && style !== "alea") style = "kal";
+  if (style === "semis") sprinkle(a0, shuffle(acc).slice(0, 1 + Math.floor(R() * 3)), 0.09 + R() * 0.1);
+  else if (style === "kal") inR((c) => kal(c, a0, b0));
+  else if (style === "damier") { const rule = Math.floor(R() * 3); inR((c) => T(par(c.gr + c.gc) ? b0 : a0, rule === 0 ? 0 : rule === 1 ? KMAP[par(c.gr)][par(c.gc)] : par(c.gc) * 2)); }
+  else if (style === "bandes" || style === "diag") {
+    const s = seq(pick([2, 3, 4]) * 2), vert = R() < 0.5, rl = Math.floor(R() * 3);
+    inR((c) => { const idx = style === "diag" ? ((c.gr + c.gc) % s.length + s.length) % s.length : (vert ? c.gc : c.gr) % s.length; return T(s[idx], rl === 0 ? 0 : rl === 1 ? KMAP[par(c.gr)][par(c.gc)] : idx); });
+  } else if (style === "rosace") {
+    const R0 = pick([2, 3, 4]), ring = pick(P);
+    sprinkle(a0, shuffle(acc).slice(0, 1 + Math.floor(R() * 2)), 0.04 + R() * 0.04);
+    cells.forEach((c, i) => {
+      if (!c.inRoom) return;
+      const d = Math.max(Math.abs(c.dx), Math.abs(c.dy));
+      if (d <= R0 - 0.5 + 1e-6) out[i] = kal(c, b0, a0); else if (d <= R0 + 0.5 + 1e-6) out[i] = T(ring, 0);
+    });
+  } else if (style === "cadre" || style === "tapis") {
+    const dark = pick(P), lite = other(dark), third = pick(P), mF = pick(P), mG = pick(P), fieldKal = R() < 0.6, deep = style === "tapis";
+    inR((c) => {
+      const rg = c.ring;
+      if (rg === 0) return T(dark, 0);
+      if (rg === 1) return T(mF, c.dir);
+      if (rg === 2) return T(deep ? third : dark, 0);
+      if (rg === 3 && deep) return T(mG, c.dir);
+      if (rg === 4 && deep) return T(lite, 0);
+      return fieldKal ? kal(c, a0, b0) : T(lite, 0);
+    });
+  } else {
+    const ids = shuffle(P).slice(0, Math.min(5, P.length)), cnt = {};
+    inR((c) => {
+      let t = null;
+      for (let k = 0; k < 24 && !t; k++) {
+        const id = pick(ids), r = Math.floor(R() * 4), l = nbr(c, 0, -1), u = nbr(c, -1, 0);
+        if ((l && l.id === id && (ids.length < 2 || l.r === T(id, r).r)) || (u && u.id === id && (ids.length < 2 || u.r === T(id, r).r))) continue;
+        if ((cnt[id] || 0) > (cells.length / ids.length) * 1.5) continue;
+        t = T(id, r);
+      }
+      if (!t) t = T(pick(ids), 0);
+      cnt[t.id] = (cnt[t.id] || 0) + 1;
+      return t;
+    });
+  }
+  return out;
+}
+// Convertit une disposition en réglages de zone : carreau de base = le plus fréquent ; les autres deviennent des exceptions.
+function autoToZone(L, assign) {
+  const cnt = {}; assign.forEach((a) => { if (a) cnt[a.id] = (cnt[a.id] || 0) + 1; });
+  const baseId = Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a])[0], overrides = {}, rots = {};
+  L.cells.forEach((c, i) => { const a = assign[i]; if (!a) return; const k = c.c + "," + c.r; if (a.id !== baseId) overrides[k] = a.id; if (a.r) rots[k] = a.r; });
+  return { baseId, overrides, rots };
+}
+// Miniature d'une disposition (canvas) avec les vraies photos des carreaux.
+function AutoThumb({ room, L, assign, byId, jointColor, onClick, label }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    let dead = false;
+    (async () => {
+      const cv = ref.current; if (!cv) return;
+      const ids = [...new Set(assign.filter(Boolean).map((a) => a.id))], imgs = {};
+      await Promise.all(ids.map(async (id) => { imgs[id] = await loadTileImage(byId[id]); }));
+      if (dead) return;
+      const pad = 8, W = L.bx1 - L.bx0 + 2 * pad, H = L.by1 - L.by0 + 2 * pad, cw = 240, k = cw / W;
+      cv.width = cw; cv.height = Math.max(2, Math.round(H * k));
+      const g = cv.getContext("2d"), path = () => { g.beginPath(); room.vertices.forEach((v, i) => (i ? g.lineTo(v.x, v.y) : g.moveTo(v.x, v.y))); g.closePath(); };
+      g.setTransform(k, 0, 0, k, -(L.bx0 - pad) * k, -(L.by0 - pad) * k);
+      g.fillStyle = "#f4f6f8"; g.fillRect(L.bx0 - pad, L.by0 - pad, W, H);
+      g.save(); path(); g.clip();
+      g.fillStyle = jointColor; g.fillRect(L.bx0, L.by0, L.bx1 - L.bx0, L.by1 - L.by0);
+      const t0 = L.tile;
+      L.cells.forEach((c, i) => {
+        const a = assign[i]; if (!a) return;
+        const t = byId[a.id], im = imgs[a.id];
+        g.save(); g.translate(c.x + t0.w / 2, c.y + t0.h / 2); g.rotate((a.r * Math.PI) / 2);
+        if (im) g.drawImage(im, -t0.w / 2, -t0.h / 2, t0.w, t0.h); else { g.fillStyle = t.color; g.fillRect(-t0.w / 2, -t0.h / 2, t0.w, t0.h); }
+        g.restore();
+      });
+      g.restore();
+      path(); g.lineWidth = 1.8 / k; g.strokeStyle = "#2b3440"; g.stroke();
+    })();
+    return () => { dead = true; };
+  }, [room.vertices, L, assign, byId, jointColor]);
+  return <button className="auto-thumb" onClick={onClick} title="Appliquer cette disposition au sol"><canvas ref={ref} /><span>{label}</span></button>;
+}
 // Réduit une photo de carreau (JPEG ≤ 384 px) pour tenir dans le stockage local.
 function fileToTileImage(file, maxPx = 384) {
   return new Promise((res, rej) => {
@@ -1980,6 +2125,9 @@ export default function KitchenDesigner() {
   const [lotMode, setLotMode] = useState(false); // plan 2D : sélection d'un lot de carreaux
   const [lot, setLot] = useState([]);
   const [selectAll, setSelectAll] = useState(0);
+  const [autoPick, setAutoPick] = useState(null); // calepinage auto : ids cochés (null = tous les carreaux compatibles)
+  const [autoStyle, setAutoStyle] = useState("all");
+  const [auto, setAuto] = useState(null); // { L, props: [{ style, seed, assign }] }
   const [tileCells, setTileCells] = useState({});
   const [showFurniture, setShowFurniture] = useState(false);
   const tileFileRef = useRef(null);
@@ -2214,6 +2362,28 @@ export default function KitchenDesigner() {
   }, [activeRoom?.tiling, tiles, activeRoom?.id, activeRoom?.wallColor, activeRoom?.floor?.color]);
 
   useEffect(() => { setLot([]); }, [tileZone, activeRoomId]);
+  useEffect(() => { setAuto(null); }, [activeRoomId]);
+  // --- carrelage : calepinage automatique du sol avec les carreaux cochés (même taille et même joint que le carreau de base) ---
+  function proposeAuto() {
+    const pool = autoEligible.filter((x) => autoSet.has(x.id));
+    if (!activeRoom || !autoBase || !pool.length) return;
+    const L = autoFloorLayout(activeRoom, autoBase);
+    if (!L) { setImportError("Sol trop grand ou vide pour le calepinage automatique."); return; }
+    const square = Math.abs(autoBase.w - autoBase.h) < 0.01, P = pool.map((x) => x.id), props = [], seen = new Set();
+    const styles = autoStyle === "all" ? AUTO_STYLES.map((s) => s[0]).sort(() => Math.random() - 0.5) : [autoStyle];
+    for (let n = 0, tries = 0; props.length < 6 && tries < 60; tries++) {
+      const style = styles[n++ % styles.length], seed = Math.floor(Math.random() * 1e9), assign = autoGen(style, seed, L, P, square), sig = assign.map((a) => (a ? a.id + a.r : "x")).join("|");
+      if (seen.has(sig)) continue;
+      seen.add(sig); props.push({ style, seed, assign });
+    }
+    setImportError(""); setAuto({ L, props });
+  }
+  function applyAuto(i) {
+    const cfg = zoneCfgOf(activeRoom, "floor"), p = auto && auto.props[i];
+    if (!cfg || !p) return;
+    const z = autoToZone(auto.L, p.assign);
+    writeZone("floor", { ...cfg, tileId: z.baseId, tile2Id: null, pattern: "grid", rotation: 0, offX: auto.L.offX, offY: auto.L.offY, rand90: false, overrides: z.overrides, rots: z.rots });
+  }
   // --- carrelage : actions sur un lot de carreaux sélectionné dans le plan 2D ---
   function onLot(keys, how) {
     setLot((cur) => (how === "toggle" ? (cur.includes(keys[0]) ? cur.filter((k) => k !== keys[0]) : [...cur, keys[0]]) : how ? [...new Set([...cur, ...keys])] : keys));
@@ -2668,6 +2838,9 @@ export default function KitchenDesigner() {
   const zoneKeys = activeRoom ? [{ key: "floor", label: "Sol" }].concat(activeRoom.vertices.map((_, i) => ({ key: "w" + i, label: `Mur ${i + 1}`, i }))).filter((z) => z.i == null || wallInfo(activeRoom, z.i)) : [];
   const zoneCfg = activeRoom ? zoneCfgOf(activeRoom, tileZone) : null;
   const tileById = Object.fromEntries(tiles.map((x) => [x.id, x]));
+  const autoBase = activeRoom && zoneCfgOf(activeRoom, "floor") ? tileById[zoneCfgOf(activeRoom, "floor").tileId] : null;
+  const autoEligible = autoBase ? tiles.filter((x) => sameTileDims(x, autoBase, 0)) : [];
+  const autoSet = new Set(autoPick || autoEligible.map((x) => x.id));
   function writeZone(key, cfg) {
     setRooms((rs) => rs.map((r) => {
       if (r.id !== activeRoomId) return r;
@@ -2841,6 +3014,11 @@ export default function KitchenDesigner() {
         .tile-plan-bar { position:sticky; top:0; left:0; z-index:2; display:flex; flex-wrap:wrap; align-items:center; gap:12px; padding:6px 10px; background:#f4f7f9; border-bottom:1px solid #d7dde3; font-size:12px; font-family:'IBM Plex Mono',monospace; color:#1f6f93; }
         .lot-bar { flex-basis:100%; display:flex; flex-wrap:wrap; align-items:center; gap:6px; color:#1d2733; }
         .lot-sep { color:#6b7789; margin-left:6px; }
+        .auto-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; margin-top:8px; }
+        .auto-thumb { padding:0; border:2px solid #c7d0d9; border-radius:6px; background:#f4f6f8; cursor:pointer; overflow:hidden; display:flex; flex-direction:column; }
+        .auto-thumb:hover { border-color:#e2711d; }
+        .auto-thumb canvas { width:100%; height:auto; display:block; }
+        .auto-thumb span { font-size:11px; padding:2px 4px; color:#1d2733; }
         .tile-plan-bar .seg { display:flex; gap:2px; }
         .tile-plan-svg { display:block; cursor:crosshair; }
         .zone-list { display:grid; grid-template-columns:1fr 1fr; gap:4px; margin-bottom:6px; }
@@ -3157,6 +3335,28 @@ export default function KitchenDesigner() {
                             </>
                           )}
                         </div>
+                        {tileZone === "floor" && (
+                          <div className="field-row" style={{ display: "block" }}>
+                            <div className="section-label" style={{ padding: "6px 0 2px" }}>Calepinage automatique</div>
+                            <div className="menu-note">Coche les carreaux de ton catalogue à utiliser (même taille et même joint que le carreau de base), puis demande des dispositions. Appliquer une proposition remplace les exceptions et rotations du sol (pose droite, rotation 0°).</div>
+                            {autoEligible.map((x) => (
+                              <label key={x.id} className="check" style={{ display: "flex", alignItems: "center" }}>
+                                <input type="checkbox" checked={autoSet.has(x.id)} onChange={(e) => { const s = new Set(autoSet); if (e.target.checked) s.add(x.id); else s.delete(x.id); setAutoPick([...s]); }} />
+                                <span className="tile-swatch" style={{ background: x.image ? `url(${x.image}) center/cover` : x.color, display: "inline-block", width: 22, height: 22, verticalAlign: "middle", margin: "0 6px" }} />{x.name}
+                              </label>
+                            ))}
+                            <select className="select" value={autoStyle} onChange={(e) => setAutoStyle(e.target.value)}>
+                              <option value="all">Tous les styles</option>
+                              {AUTO_STYLES.map((s) => <option key={s[0]} value={s[0]}>{s[1]}</option>)}
+                            </select>
+                            <button className="btn primary" disabled={!autoEligible.some((x) => autoSet.has(x.id))} onClick={proposeAuto}>{auto ? "Autres propositions" : "Proposer des dispositions"}</button>
+                            {auto && (
+                              <div className="auto-grid">
+                                {auto.props.map((p, i) => <AutoThumb key={p.seed} room={activeRoom} L={auto.L} assign={p.assign} byId={tileById} jointColor={zoneCfg.jointColor} onClick={() => applyAuto(i)} label={(AUTO_STYLES.find((s) => s[0] === p.style) || [])[1]} />)}
+                              </div>
+                            )}
+                          </div>
+                        )}
                         <div className="row-actions">
                           {tileZone === "floor" ? <button className="btn" onClick={viewTop}>Vue de dessus</button> : <button className="btn" onClick={() => viewWall(Number(tileZone.slice(1)))}>Voir ce mur</button>}
                           {tileZone !== "floor" && <button className="btn" onClick={applyToAllWalls}>Appliquer à tous les murs</button>}
