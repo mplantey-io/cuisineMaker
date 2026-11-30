@@ -1394,8 +1394,26 @@ function TileSubgrid({ q, tile, jointColor, sw }) {
     </>
   );
 }
+// Surbrillance des éléments des autres onglets (Plan : ouvertures et réseaux, Meubles) : empreinte au sol, ou rectangle projeté sur le mur affiché.
+function planMarks(items, room, zoneKey, lim) {
+  const isFloor = zoneKey === "floor", w = isFloor ? null : wallInfo(room, Number(zoneKey.slice(1))), out = [];
+  if (!isFloor && !w) return out;
+  items.forEach((it) => {
+    const e = it.catalogEntry, base = { uid: it.uid, name: e.name, kind: isPlanEntry(e) ? "plan" : "meuble", band: e.band };
+    if (isFloor) {
+      const d = e.roundable || e.round ? roundedRectPathD(it.x, it.y, it.width, it.depth, it.u, it.v, it.radii, e.round) : null;
+      out.push({ ...base, d, corners: it.corners, pts: it.corners.map((c) => c.x + "," + c.y).join(" "), cx: it.centerX, cy: it.centerY, lab: e.band === "floor" && Math.min(it.width, it.depth) >= 25 });
+      return;
+    }
+    const rel = it.corners.map((c) => ({ a: (c.x - w.A.x) * w.dir.x + (c.y - w.A.y) * w.dir.y, p: (c.x - w.A.x) * w.n.x + (c.y - w.A.y) * w.n.y }));
+    const a0 = Math.max(0, Math.min(...rel.map((r) => r.a))), a1 = Math.min(w.L, Math.max(...rel.map((r) => r.a))), z0 = Math.max(0, e.yOffset || 0), z1 = Math.min(lim, (e.yOffset || 0) + e.height);
+    if (Math.min(...rel.map((r) => r.p)) > 12 || Math.max(...rel.map((r) => r.p)) < -2 || a1 <= a0 || z1 <= z0) return;
+    out.push({ ...base, rect: { x: a0, y: lim - z1, w: a1 - a0, h: z1 - z0 }, cx: (a0 + a1) / 2, cy: lim - (z0 + z1) / 2, lab: a1 - a0 >= 30 && z1 - z0 >= 15 });
+  });
+  return out;
+}
 // Plan de pose 2D d'une surface (sol vu de dessus, mur vu de face) : un clic sur un carreau applique le pinceau.
-function TilePlan({ room, zoneKey, cfg, byId, openings, onPick, zoom, lotMode, lot, onLot, selectAll }) {
+function TilePlan({ room, zoneKey, cfg, byId, openings, onPick, zoom, lotMode, lot, onLot, selectAll, furn, lotFrame }) {
   const [marquee, setMarquee] = useState(null), svgRef = useRef(null), allRef = useRef([]), dragRef = useRef(null);
   useEffect(() => { if (selectAll > 0) onLot(allRef.current, false); }, [selectAll]); // eslint-disable-line react-hooks/exhaustive-deps
   const tile = byId[cfg.tileId], isFloor = zoneKey === "floor", w = isFloor ? null : wallInfo(room, Number(zoneKey.slice(1)));
@@ -1432,11 +1450,13 @@ function TilePlan({ room, zoneKey, cfg, byId, openings, onPick, zoom, lotMode, l
     ? <polygon points={disp.map((q) => q.join(",")).join(" ")} />
     : wallRects(room, openings, w).filter((q) => q.z0 < lim).map((q, i) => <rect key={i} x={q.x0} y={lim - Math.min(q.z1, lim)} width={q.x1 - q.x0} height={Math.min(q.z1, lim) - q.z0} />);
   const pad = 15, sw = Math.max(tile.w, tile.h) / 40;
+  const marks = furn ? planMarks(furn, room, zoneKey, lim) : [], fs = Math.max(5, Math.min(12, (bx1 - bx0) / 35));
   return (
-    <svg ref={svgRef} className="tile-plan-svg" viewBox={`${bx0 - pad} ${by0 - pad} ${bx1 - bx0 + 2 * pad} ${by1 - by0 + 2 * pad}`} style={{ width: `${zoom * 100}%`, touchAction: lotMode ? "none" : "auto" }}
+    <svg ref={svgRef} className="tile-plan-svg" viewBox={`${bx0 - pad} ${by0 - pad} ${bx1 - bx0 + 2 * pad} ${by1 - by0 + 2 * pad}`} style={{ width: `${zoom * 100}%`, touchAction: lotMode && lotFrame ? "none" : "auto" }}
       onClick={(e) => { if (lotMode) return; const d = e.target.dataset; if (d && d.c !== undefined) onPick(zoneKey, Number(d.c), Number(d.r)); }}
       onPointerDown={(e) => { if (!lotMode) return; const pt = svgPt(e); dragRef.current = { x: pt.x, y: pt.y, d: e.target.dataset, add: e.shiftKey || e.ctrlKey || e.metaKey, moved: false }; e.currentTarget.setPointerCapture?.(e.pointerId); }}
-      onPointerMove={(e) => { const d = dragRef.current; if (!d) return; const pt = svgPt(e); if (Math.hypot(pt.x - d.x, pt.y - d.y) > 2) d.moved = true; if (d.moved) setMarquee({ x0: Math.min(d.x, pt.x), y0: Math.min(d.y, pt.y), x1: Math.max(d.x, pt.x), y1: Math.max(d.y, pt.y) }); }}
+      onPointerCancel={() => { dragRef.current = null; setMarquee(null); }}
+      onPointerMove={(e) => { const d = dragRef.current; if (!d || !lotFrame) return; const pt = svgPt(e); if (Math.hypot(pt.x - d.x, pt.y - d.y) > 2) d.moved = true; if (d.moved) setMarquee({ x0: Math.min(d.x, pt.x), y0: Math.min(d.y, pt.y), x1: Math.max(d.x, pt.x), y1: Math.max(d.y, pt.y) }); }}
       onPointerUp={(e) => {
         const d = dragRef.current; dragRef.current = null; setMarquee(null);
         if (!d) return;
@@ -1471,6 +1491,15 @@ function TilePlan({ room, zoneKey, cfg, byId, openings, onPick, zoom, lotMode, l
           })}
         </g>
       </g>
+      {marks.length > 0 && (
+        <g pointerEvents="none">
+          {marks.map((m) => {
+            const col = m.kind === "plan" ? "#7a3fb0" : "#e2711d", p = { fill: col, fillOpacity: m.band === "floor" ? 0.3 : 0.12, stroke: col, strokeWidth: 2, strokeDasharray: m.band === "floor" ? undefined : "5 3", vectorEffect: "non-scaling-stroke" };
+            return m.rect ? <rect key={m.uid} x={m.rect.x} y={m.rect.y} width={m.rect.w} height={m.rect.h} {...p} /> : m.d ? <path key={m.uid} d={m.d} {...p} /> : <polygon key={m.uid} points={m.pts} {...p} />;
+          })}
+          {marks.filter((m) => m.lab).map((m) => <text key={m.uid} x={m.cx} y={m.cy} textAnchor="middle" dominantBaseline="central" fontSize={fs} fontWeight="600" fill="#1d2733" stroke="#fff" strokeWidth={fs / 4} paintOrder="stroke">{m.name}</text>)}
+        </g>
+      )}
       {marquee && <rect x={marquee.x0} y={marquee.y0} width={marquee.x1 - marquee.x0} height={marquee.y1 - marquee.y0} fill="rgba(31,111,147,0.12)" stroke="#1f6f93" strokeDasharray={`${sw} ${sw}`} strokeWidth={sw / 3} pointerEvents="none" />}
       <g fill="none" stroke="#1d2733" strokeWidth={sw / 2} pointerEvents="none">{isFloor ? <polygon points={disp.map((q) => q.join(",")).join(" ")} /> : <rect x={0} y={0} width={w.L} height={lim} />}</g>
     </svg>
@@ -1628,7 +1657,7 @@ function autoToZone(L, assign) {
   return { baseId, overrides, rots };
 }
 // Miniature d'une disposition (canvas) avec les vraies photos des carreaux.
-function AutoThumb({ room, L, assign, byId, jointColor, onClick, label }) {
+function AutoThumb({ room, L, assign, byId, jointColor, onClick, label, furn, active }) {
   const ref = useRef(null);
   useEffect(() => {
     let dead = false;
@@ -1652,12 +1681,17 @@ function AutoThumb({ room, L, assign, byId, jointColor, onClick, label }) {
         if (im) g.drawImage(im, -t0.w / 2, -t0.h / 2, t0.w, t0.h); else { g.fillStyle = t.color; g.fillRect(-t0.w / 2, -t0.h / 2, t0.w, t0.h); }
         g.restore();
       });
+      (furn || []).forEach((m) => {
+        const col = m.kind === "plan" ? "#7a3fb0" : "#e2711d", pp = m.d ? new Path2D(m.d) : new Path2D();
+        if (!m.d) { m.corners.forEach((c, i) => (i ? pp.lineTo(c.x, c.y) : pp.moveTo(c.x, c.y))); pp.closePath(); }
+        g.globalAlpha = 0.32; g.fillStyle = col; g.fill(pp); g.globalAlpha = 1; g.lineWidth = 1.5 / k; g.strokeStyle = col; g.stroke(pp);
+      });
       g.restore();
       path(); g.lineWidth = 1.8 / k; g.strokeStyle = "#2b3440"; g.stroke();
     })();
     return () => { dead = true; };
-  }, [room.vertices, L, assign, byId, jointColor]);
-  return <button className="auto-thumb" onClick={onClick} title="Appliquer cette disposition au sol"><canvas ref={ref} /><span>{label}</span></button>;
+  }, [room.vertices, L, assign, byId, jointColor, furn]);
+  return <button className={`auto-thumb ${active ? "active" : ""}`} onClick={onClick} title="Appliquer cette disposition au sol"><canvas ref={ref} /><span>{label}</span></button>;
 }
 // Réduit une photo de carreau (JPEG ≤ 384 px) pour tenir dans le stockage local.
 function fileToTileImage(file, maxPx = 384) {
@@ -2127,6 +2161,11 @@ export default function KitchenDesigner() {
   const [selectAll, setSelectAll] = useState(0);
   const [autoPick, setAutoPick] = useState(null); // calepinage auto : ids cochés (null = tous les carreaux compatibles)
   const [autoStyle, setAutoStyle] = useState("all");
+  const [autoSel, setAutoSel] = useState(null); // proposition appliquée (indice)
+  const [planAuto, setPlanAuto] = useState(false); // plan de pose : outil « Auto »
+  const [planFurn, setPlanFurn] = useState(true); // plan de pose : meubles des autres onglets en surbrillance
+  const [planFull, setPlanFull] = useState(false); // plan de pose en plein écran (mobile)
+  const [lotFrame, setLotFrame] = useState(() => !(window.matchMedia && window.matchMedia("(pointer: coarse)").matches)); // lot : cadre glissé (souris) ou simple toucher (tactile)
   const [auto, setAuto] = useState(null); // { L, props: [{ style, seed, assign }] }
   const [tileCells, setTileCells] = useState({});
   const [showFurniture, setShowFurniture] = useState(false);
@@ -2160,6 +2199,7 @@ export default function KitchenDesigner() {
 
   const roomItems = useMemo(() => items.filter((it) => it.roomId === activeRoomId), [items, activeRoomId]);
   const roomItemsComputed = useMemo(() => roomItems.map((it) => computeItemGeometry(it, activeRoom?.height)).filter(Boolean), [roomItems, activeRoom?.height]);
+  const floorMarks = useMemo(() => (activeRoom ? planMarks(roomItemsComputed, activeRoom, "floor", 0) : []), [roomItemsComputed, activeRoom]);
   const visibleItems = useMemo(() => roomItemsComputed.filter((it) => isPlanEntry(it.catalogEntry) === (mode === "plan")), [roomItemsComputed, mode]);
 
   const bounds = useMemo(() => {
@@ -2376,12 +2416,13 @@ export default function KitchenDesigner() {
       if (seen.has(sig)) continue;
       seen.add(sig); props.push({ style, seed, assign });
     }
-    setImportError(""); setAuto({ L, props });
+    setImportError(""); setAutoSel(null); setAuto({ L, props });
   }
   function applyAuto(i) {
     const cfg = zoneCfgOf(activeRoom, "floor"), p = auto && auto.props[i];
     if (!cfg || !p) return;
     const z = autoToZone(auto.L, p.assign);
+    setAutoSel(i);
     writeZone("floor", { ...cfg, tileId: z.baseId, tile2Id: null, pattern: "grid", rotation: 0, offX: auto.L.offX, offY: auto.L.offY, rand90: false, overrides: z.overrides, rots: z.rots });
   }
   // --- carrelage : actions sur un lot de carreaux sélectionné dans le plan 2D ---
@@ -2841,6 +2882,7 @@ export default function KitchenDesigner() {
   const autoBase = activeRoom && zoneCfgOf(activeRoom, "floor") ? tileById[zoneCfgOf(activeRoom, "floor").tileId] : null;
   const autoEligible = autoBase ? tiles.filter((x) => sameTileDims(x, autoBase, 0)) : [];
   const autoSet = new Set(autoPick || autoEligible.map((x) => x.id));
+  const autoOn = planAuto && tileZone === "floor";
   function writeZone(key, cfg) {
     setRooms((rs) => rs.map((r) => {
       if (r.id !== activeRoomId) return r;
@@ -3010,12 +3052,28 @@ export default function KitchenDesigner() {
         .body.istile .main { min-height:0; }
         .body.istile .viewer3d-wrap { position:relative; flex:1; height:calc(100vh - 130px); min-height:50vh; }
         @media (max-width: 860px) { .body.istile .viewer3d-wrap { height:50vh; flex:none; } }
-        .tile-plan { user-select:none; -webkit-user-select:none; position:absolute; inset:0; z-index:3; background:#fff; overflow:auto; }
-        .tile-plan-bar { position:sticky; top:0; left:0; z-index:2; display:flex; flex-wrap:wrap; align-items:center; gap:12px; padding:6px 10px; background:#f4f7f9; border-bottom:1px solid #d7dde3; font-size:12px; font-family:'IBM Plex Mono',monospace; color:#1f6f93; }
+        .tile-plan { user-select:none; -webkit-user-select:none; position:absolute; inset:0; z-index:3; background:#fff; overflow:hidden; display:flex; flex-direction:column; }
+        .body.istile .viewer3d-wrap > .tile-plan.full { position:fixed; inset:0; height:auto; z-index:60; }
+        .tile-plan-scroll { flex:1; min-height:0; overflow:auto; -webkit-overflow-scrolling:touch; }
+        .tile-plan-bar { flex:none; max-height:55%; overflow-y:auto; display:flex; flex-direction:column; gap:6px; padding:6px 10px; background:#f4f7f9; border-bottom:1px solid #d7dde3; font-size:12px; font-family:'IBM Plex Mono',monospace; color:#1f6f93; }
+        .tp-row { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+        .tp-row .select { width:auto; min-width:0; flex:1 1 130px; }
+        .tp-zone { max-width:130px; flex:0 1 auto !important; }
+        .tp-hl { display:flex; align-items:center; gap:4px; margin:0; }
+        .tp-hl .dot { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:2px; }
+        .tp-zoom { display:flex; align-items:center; gap:4px; margin-left:auto; }
+        .auto-chips { display:flex; gap:6px; overflow-x:auto; padding-bottom:4px; }
+        .auto-chip { flex:none; display:flex; flex-direction:column; align-items:center; gap:2px; width:64px; padding:4px; border:2px solid #c7d0d9; border-radius:6px; background:#fff; color:#6b7789; cursor:pointer; font-size:10px; opacity:.55; }
+        .auto-chip.on { border-color:#1f6f93; opacity:1; color:#1d2733; }
+        .auto-chip .tile-swatch { width:40px; height:40px; }
+        .auto-chip small { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
         .lot-bar { flex-basis:100%; display:flex; flex-wrap:wrap; align-items:center; gap:6px; color:#1d2733; }
+        @media (max-width: 860px) { .lot-bar { flex-wrap:nowrap; overflow-x:auto; padding-bottom:4px; } .lot-bar > * { flex:none; } }
+        @media (pointer: coarse) { .tile-plan .btn, .tile-plan .select { min-height:40px; font-size:14px; } }
         .lot-sep { color:#6b7789; margin-left:6px; }
-        .auto-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; margin-top:8px; }
-        .auto-thumb { padding:0; border:2px solid #c7d0d9; border-radius:6px; background:#f4f6f8; cursor:pointer; overflow:hidden; display:flex; flex-direction:column; }
+        .auto-grid { display:flex; gap:6px; overflow-x:auto; scroll-snap-type:x proximity; padding-bottom:4px; }
+        .auto-thumb { flex:0 0 150px; scroll-snap-align:start; padding:0; border:2px solid #c7d0d9; border-radius:6px; background:#f4f6f8; cursor:pointer; overflow:hidden; display:flex; flex-direction:column; }
+        .auto-thumb.active { border-color:#e2711d; box-shadow:0 0 0 2px rgba(226,113,29,.35); }
         .auto-thumb:hover { border-color:#e2711d; }
         .auto-thumb canvas { width:100%; height:auto; display:block; }
         .auto-thumb span { font-size:11px; padding:2px 4px; color:#1d2733; }
@@ -3335,28 +3393,6 @@ export default function KitchenDesigner() {
                             </>
                           )}
                         </div>
-                        {tileZone === "floor" && (
-                          <div className="field-row" style={{ display: "block" }}>
-                            <div className="section-label" style={{ padding: "6px 0 2px" }}>Calepinage automatique</div>
-                            <div className="menu-note">Coche les carreaux de ton catalogue à utiliser (même taille et même joint que le carreau de base), puis demande des dispositions. Appliquer une proposition remplace les exceptions et rotations du sol (pose droite, rotation 0°).</div>
-                            {autoEligible.map((x) => (
-                              <label key={x.id} className="check" style={{ display: "flex", alignItems: "center" }}>
-                                <input type="checkbox" checked={autoSet.has(x.id)} onChange={(e) => { const s = new Set(autoSet); if (e.target.checked) s.add(x.id); else s.delete(x.id); setAutoPick([...s]); }} />
-                                <span className="tile-swatch" style={{ background: x.image ? `url(${x.image}) center/cover` : x.color, display: "inline-block", width: 22, height: 22, verticalAlign: "middle", margin: "0 6px" }} />{x.name}
-                              </label>
-                            ))}
-                            <select className="select" value={autoStyle} onChange={(e) => setAutoStyle(e.target.value)}>
-                              <option value="all">Tous les styles</option>
-                              {AUTO_STYLES.map((s) => <option key={s[0]} value={s[0]}>{s[1]}</option>)}
-                            </select>
-                            <button className="btn primary" disabled={!autoEligible.some((x) => autoSet.has(x.id))} onClick={proposeAuto}>{auto ? "Autres propositions" : "Proposer des dispositions"}</button>
-                            {auto && (
-                              <div className="auto-grid">
-                                {auto.props.map((p, i) => <AutoThumb key={p.seed} room={activeRoom} L={auto.L} assign={p.assign} byId={tileById} jointColor={zoneCfg.jointColor} onClick={() => applyAuto(i)} label={(AUTO_STYLES.find((s) => s[0] === p.style) || [])[1]} />)}
-                              </div>
-                            )}
-                          </div>
-                        )}
                         <div className="row-actions">
                           {tileZone === "floor" ? <button className="btn" onClick={viewTop}>Vue de dessus</button> : <button className="btn" onClick={() => viewWall(Number(tileZone.slice(1)))}>Voir ce mur</button>}
                           {tileZone !== "floor" && <button className="btn" onClick={applyToAllWalls}>Appliquer à tous les murs</button>}
@@ -3517,7 +3553,7 @@ export default function KitchenDesigner() {
               ? (
                 <div className="sun-ctl">
                   <label className="check" style={{ margin: 0 }}><input type="checkbox" checked={showFurniture} onChange={(ev) => setShowFurniture(ev.target.checked)} /> Meubles visibles</label>
-                  <button className={`btn ${tileView === "plan" ? "primary" : ""}`} onClick={() => { setTileView("plan"); setBrush((b) => ({ ...b, on: true, tileId: b.tileId || tiles[0]?.id || "" })); }}>Plan de pose 2D</button>
+                  <button className={`btn ${tileView === "plan" ? "primary" : ""}`} onClick={() => { setTileView("plan"); setPlanFull(!!(window.matchMedia && window.matchMedia("(max-width: 860px)").matches)); setBrush((b) => ({ ...b, on: true, tileId: b.tileId || tiles[0]?.id || "" })); }}>Plan de pose 2D</button>
                   <button className={`btn ${tileView === "3d" ? "primary" : ""}`} onClick={() => setTileView("3d")}>3D</button>
                   {tileView === "3d" && <button className="btn" onClick={viewTop}>Dessus</button>}
                   {tileView === "3d" && <button className="btn" onClick={viewPerspective}>Perspective</button>}
@@ -3539,18 +3575,40 @@ export default function KitchenDesigner() {
             <div className="viewer3d-wrap">
               <div ref={containerRef} />
               {mode === "carrelage" && tileView === "plan" && (
-                <div className="tile-plan">
+                <div className={`tile-plan ${planFull ? "full" : ""}`}>
                   <div className="tile-plan-bar">
-                    <b>{zoneKeys.find((z) => z.key === tileZone)?.label}</b>
-                    <span>{brush.on ? "Clique un carreau pour appliquer le pinceau" : "Active le pinceau (panneau de gauche)"}</span>
-                    <label>Zoom <input type="range" min="1" max="5" step="0.25" value={planZoom} onChange={(e) => setPlanZoom(Number(e.target.value))} /></label>
-                    <span className="seg">
-                      <button className={`btn ${!lotMode ? "primary" : ""}`} onClick={() => setLotMode(false)}>Pinceau</button>
-                      <button className={`btn ${lotMode ? "primary" : ""}`} onClick={() => setLotMode(true)}>Lot</button>
-                    </span>
+                    <div className="tp-row">
+                      <button className="btn" onClick={() => setPlanFull((v) => !v)}>{planFull ? "✕ Fermer" : "⛶ Plein écran"}</button>
+                      <select className="select tp-zone" value={tileZone} onChange={(e) => { const z = zoneKeys.find((q) => q.key === e.target.value); setTileZone(e.target.value); if (z && z.i != null) viewWall(z.i); else viewTop(); }}>
+                        {zoneKeys.map((z) => <option key={z.key} value={z.key}>{z.label}</option>)}
+                      </select>
+                      <span className="seg">
+                        <button className={`btn ${!lotMode && !autoOn ? "primary" : ""}`} onClick={() => { setLotMode(false); setPlanAuto(false); }}>Pinceau</button>
+                        <button className={`btn ${lotMode ? "primary" : ""}`} onClick={() => { setLotMode(true); setPlanAuto(false); }}>Lot</button>
+                        {tileZone === "floor" && <button className={`btn ${autoOn ? "primary" : ""}`} onClick={() => { setPlanAuto(true); setLotMode(false); }}>Auto</button>}
+                      </span>
+                      <label className="check tp-hl"><input type="checkbox" checked={planFurn} onChange={(e) => setPlanFurn(e.target.checked)} /> Meubles <i className="dot" style={{ background: "#e2711d" }} /> Plan <i className="dot" style={{ background: "#7a3fb0" }} /></label>
+                      <span className="tp-zoom">
+                        <button className="btn" onClick={() => setPlanZoom((z) => Math.max(1, z - 0.5))}>−</button>
+                        <span>{Math.round(planZoom * 100)}%</span>
+                        <button className="btn" onClick={() => setPlanZoom((z) => Math.min(5, z + 0.5))}>+</button>
+                      </span>
+                    </div>
+                    {!lotMode && !autoOn && (
+                      <div className="tp-row">
+                        <span>{brush.on ? "Touche un carreau :" : "Pinceau désactivé"}</span>
+                        <select className="select" value={brush.tileId} onChange={(e) => setBrush((b) => ({ ...b, on: true, tileId: e.target.value }))}>
+                          {tiles.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+                          <option value="rot">↻ Pivoter de 90°</option>
+                          <option value="none">Aucun carreau (vide)</option>
+                          <option value="base">Gomme (carreau de base)</option>
+                        </select>
+                      </div>
+                    )}
                     {lotMode && (
                       <div className="lot-bar">
-                        <span>{lot.length} carreau(x) — clic, ou glisser un cadre (Maj = ajouter)</span>
+                        <span>{lot.length} sélectionné(s) — {lotFrame ? "clic ou cadre glissé" : "touche les carreaux"}</span>
+                        <button className={`btn ${lotFrame ? "primary" : ""}`} onClick={() => setLotFrame((v) => !v)} title="Cadre : glisser pour sélectionner une zone (bloque le défilement du plan)">▭ Cadre</button>
                         <button className="btn" onClick={() => setSelectAll((n) => n + 1)}>Tout</button>
                         <button className="btn" onClick={() => setLot([])}>Aucun</button>
                         <span className="lot-sep">Orientation :</span>
@@ -3567,10 +3625,44 @@ export default function KitchenDesigner() {
                         <button className="btn" disabled={!lot.length || !brush.tileId || brush.tileId === "rot"} onClick={lotApplyTile}>Appliquer au lot</button>
                       </div>
                     )}
+                    {autoOn && (
+                      <>
+                        {!auto && <div className="menu-note" style={{ padding: 0 }}>Calepinage automatique : touche les carreaux à utiliser (même taille et même joint que le carreau de base), puis demande des dispositions et touches-en une pour l'appliquer au sol (elle remplace les exceptions et rotations ; pose droite, rotation 0°).</div>}
+                        <div className="auto-chips">
+                          {autoEligible.map((x) => (
+                            <button key={x.id} className={`auto-chip ${autoSet.has(x.id) ? "on" : ""}`} onClick={() => { const q = new Set(autoSet); if (q.has(x.id)) q.delete(x.id); else q.add(x.id); setAutoPick([...q]); }}>
+                              <span className="tile-swatch" style={{ background: x.image ? `url(${x.image}) center/cover` : x.color }} /><small>{x.name}</small>
+                            </button>
+                          ))}
+                        </div>
+                        <div className="tp-row">
+                          <select className="select" value={autoStyle} onChange={(e) => setAutoStyle(e.target.value)}>
+                            <option value="all">Tous les styles</option>
+                            {AUTO_STYLES.map((q) => <option key={q[0]} value={q[0]}>{q[1]}</option>)}
+                          </select>
+                          <button className="btn primary" disabled={!autoEligible.some((x) => autoSet.has(x.id))} onClick={proposeAuto}>{auto ? "Autres propositions" : "Proposer"}</button>
+                        </div>
+                        {auto && (
+                          <div className="auto-grid">
+                            {auto.props.map((p, i) => <AutoThumb key={p.seed} room={activeRoom} L={auto.L} assign={p.assign} byId={tileById} jointColor={zoneCfg.jointColor} furn={planFurn ? floorMarks.filter((m) => m.band === "floor") : null} active={autoSel === i} onClick={() => applyAuto(i)} label={(AUTO_STYLES.find((q) => q[0] === p.style) || [])[1]} />)}
+                          </div>
+                        )}
+                      </>
+                    )}
                   </div>
-                  {zoneCfg && activeRoom
-                    ? <TilePlan room={activeRoom} zoneKey={tileZone} cfg={zoneCfg} byId={tileById} openings={roomItemsComputed.filter((it) => isWallOpening(it.catalogEntry))} onPick={applyBrush} zoom={planZoom} lotMode={lotMode} lot={lot} onLot={onLot} selectAll={selectAll} />
-                    : <div className="empty">Choisis un carreau pour cette surface (panneau de gauche).</div>}
+                  <div className="tile-plan-scroll">
+                    {zoneCfg && activeRoom
+                      ? <TilePlan room={activeRoom} zoneKey={tileZone} cfg={zoneCfg} byId={tileById} openings={roomItemsComputed.filter((it) => isWallOpening(it.catalogEntry))} onPick={autoOn ? () => {} : applyBrush} zoom={planZoom} lotMode={lotMode} lot={lot} onLot={onLot} selectAll={selectAll} furn={planFurn ? roomItemsComputed : null} lotFrame={lotFrame} />
+                      : (
+                        <div className="empty">
+                          <div>Aucun carreau sur cette surface.</div>
+                          <select className="select" style={{ maxWidth: 260, marginTop: 8 }} value="" onChange={(e) => e.target.value && patchZone(tileZone, { tileId: e.target.value })}>
+                            <option value="">Choisir un carreau…</option>
+                            {tiles.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+                          </select>
+                        </div>
+                      )}
+                  </div>
                 </div>
               )}
             </div>
