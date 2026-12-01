@@ -562,6 +562,10 @@ function timestamp() {
   const d = new Date();
   return `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}_${pad2(d.getHours())}${pad2(d.getMinutes())}`;
 }
+// Date de déploiement (injectée au build par vite.config.js), affichée à côté du titre.
+const BUILD_LABEL = typeof __BUILD_DATE__ === "string"
+  ? "v. " + new Date(__BUILD_DATE__).toLocaleString("fr-FR", { timeZone: "Europe/Paris", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" })
+  : "dev";
 function uid() { return Math.random().toString(36).slice(2) + Date.now().toString(36); }
 
 function shoelaceAreaM2(vertices) {
@@ -3248,7 +3252,7 @@ export default function KitchenDesigner() {
       `}</style>
 
       <div className="header">
-        <h1>Atelier Appartement</h1>
+        <h1>Atelier Appartement <span className="build-date" title="Date de déploiement de cette version">{BUILD_LABEL}</span></h1>
         <div className="steps">
           <button className={`step ${mode === "plan" ? "active" : ""}`} onClick={() => switchMode("plan")}><b>1</b>Plan</button>
           <button className={`step ${mode === "meubles" ? "active" : ""}`} onClick={() => switchMode("meubles")}><b>2</b>Meubles</button>
