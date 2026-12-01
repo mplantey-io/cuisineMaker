@@ -1720,6 +1720,20 @@ function parseSimulateurCarrelage(data) {
   const cells = data.grid.map((r) => (Array.isArray(r) ? r : []).map((c) => (c && c.tex ? { tex: String(c.tex), q: ((Math.round((Number(c.rot) || 0) / 90) % 4) + 4) % 4 } : null)));
   return { rows, cols, textures, cells, edges: { left: pct(e.left), right: pct(e.right), top: pct(e.top), bottom: pct(e.bottom) } };
 }
+// Pivote tout le calepinage importé d'un quart de tour (cw = sens horaire sur le plan) : cases, orientation de chaque carreau et bords coupés.
+function rotateSimulateurCarrelage(sc, cw) {
+  const { rows, cols, cells, edges: e } = sc, out = [];
+  for (let k = 0; k < cols; k++) {
+    const row = [];
+    for (let i = 0; i < rows; i++) {
+      const c = cw ? cells[rows - 1 - i]?.[k] : cells[i]?.[cols - 1 - k];
+      row.push(c ? { tex: c.tex, q: (c.q + (cw ? 1 : 3)) % 4 } : null);
+    }
+    out.push(row);
+  }
+  const edges = cw ? { top: e.left, right: e.top, bottom: e.right, left: e.bottom } : { top: e.right, left: e.top, bottom: e.left, right: e.bottom };
+  return { ...sc, rows: cols, cols: rows, cells: out, edges };
+}
 // Import CSV (nom;largeur;hauteur;joint;couleur) — séparateur ; , ou tabulation, virgule décimale acceptée.
 function parseTilesCSV(text) {
   const out = [];
@@ -2970,6 +2984,19 @@ export default function KitchenDesigner() {
       const jIn = window.prompt("Largeur des joints en mm :", "0");
       if (jIn == null) return;
       const joint = Math.max(0, num(jIn) || 0), j = joint / 10, tw = w + j, th = h + j;
+      // Sens de pose : si le calepinage colle mieux à la pièce une fois tourné d'un quart de tour, on propose de le pivoter.
+      {
+        const xs0 = activeRoom.vertices.map((v) => v.x), ys0 = activeRoom.vertices.map((v) => v.y);
+        const rw0 = Math.max(...xs0) - Math.min(...xs0), rh0 = Math.max(...ys0) - Math.min(...ys0);
+        const W0 = (sc.cols - 2 + sc.edges.left + sc.edges.right) * tw, H0 = (sc.rows - 2 + sc.edges.top + sc.edges.bottom) * th;
+        const fmt = (v) => Math.round(v);
+        if (Math.abs(w - h) < 0.01 && Math.abs(W0 - H0) > 5 && Math.abs(W0 - rh0) + Math.abs(H0 - rw0) < Math.abs(W0 - rw0) + Math.abs(H0 - rh0)) {
+          const ans = window.prompt(`Le calepinage (${fmt(W0)} × ${fmt(H0)} cm) est dans l'autre sens que la pièce (${fmt(rw0)} × ${fmt(rh0)} cm).\nPivoter de 90° : 1 = sens horaire, 2 = sens antihoraire, 0 = ne pas pivoter`, "1");
+          if (ans == null) return;
+          if (ans.trim() === "1") sc = rotateSimulateurCarrelage(sc, true);
+          else if (ans.trim() === "2") sc = rotateSimulateurCarrelage(sc, false);
+        }
+      }
       // Carreaux du catalogue : un par texture, réutilisé si déjà importé (même id d'origine).
       const idOf = (tex) => "sc-" + tex, known = new Set(tiles.map((x) => x.id));
       const used = new Set(sc.cells.flat().filter(Boolean).map((c) => c.tex));
