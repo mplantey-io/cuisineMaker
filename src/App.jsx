@@ -2967,7 +2967,7 @@ export default function KitchenDesigner() {
       if (sz == null) return;
       const [w0, h0] = sz.split(/[x×*]/i).map(num), w = w0 > 0 ? w0 : NaN, h = h0 > 0 ? h0 : w;
       if (!(w > 0) || !(h > 0)) { setImportError("Taille de carreau invalide."); return; }
-      const jIn = window.prompt("Largeur des joints en mm :", "2");
+      const jIn = window.prompt("Largeur des joints en mm :", "0");
       if (jIn == null) return;
       const joint = Math.max(0, num(jIn) || 0), j = joint / 10, tw = w + j, th = h + j;
       // Carreaux du catalogue : un par texture, réutilisé si déjà importé (même id d'origine).
