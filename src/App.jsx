@@ -2963,7 +2963,7 @@ export default function KitchenDesigner() {
       try { sc = parseSimulateurCarrelage(JSON.parse(String(reader.result))); } catch { sc = null; }
       if (!sc) { setImportError("Fichier de calepinage non reconnu (attendu : export JSON « simulateur-carrelage »)."); return; }
       const num = (v) => parseFloat(String(v ?? "").replace(",", "."));
-      const sz = window.prompt(`Calepinage de ${sc.cols} × ${sc.rows} carreaux. Taille d'un carreau en cm (ex. 20 ou 20x20) :`, "20");
+      const sz = window.prompt(`Calepinage de ${sc.cols} × ${sc.rows} carreaux. Taille d'un carreau en cm (ex. 15 ou 15x15) :`, "15");
       if (sz == null) return;
       const [w0, h0] = sz.split(/[x×*]/i).map(num), w = w0 > 0 ? w0 : NaN, h = h0 > 0 ? h0 : w;
       if (!(w > 0) || !(h > 0)) { setImportError("Taille de carreau invalide."); return; }
