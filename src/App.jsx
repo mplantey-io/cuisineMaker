@@ -1707,6 +1707,19 @@ function fileToTileImage(file, maxPx = 384) {
     im.src = url;
   });
 }
+// Import d'un calepinage "simulateur-carrelage" (JSON : textures en photo, grille rows×cols de { tex, rot° },
+// edges = part visible en % des carreaux coupés sur chaque bord). La taille des carreaux n'y figure pas : elle est demandée.
+function parseSimulateurCarrelage(data) {
+  if (!data || typeof data !== "object" || !Array.isArray(data.grid) || !Array.isArray(data.textures)) return null;
+  if (data.application && data.application !== "simulateur-carrelage") return null;
+  const rows = data.grid.length, cols = Math.max(0, ...data.grid.map((r) => (Array.isArray(r) ? r.length : 0)));
+  if (!rows || !cols) return null;
+  const textures = data.textures.filter((t) => t && t.id && typeof t.dataUrl === "string" && t.dataUrl.startsWith("data:image/"));
+  const pct = (v) => (Number.isFinite(Number(v)) ? Math.max(1, Math.min(100, Number(v))) / 100 : 1);
+  const e = data.edges || {};
+  const cells = data.grid.map((r) => (Array.isArray(r) ? r : []).map((c) => (c && c.tex ? { tex: String(c.tex), q: ((Math.round((Number(c.rot) || 0) / 90) % 4) + 4) % 4 } : null)));
+  return { rows, cols, textures, cells, edges: { left: pct(e.left), right: pct(e.right), top: pct(e.top), bottom: pct(e.bottom) } };
+}
 // Import CSV (nom;largeur;hauteur;joint;couleur) — séparateur ; , ou tabulation, virgule décimale acceptée.
 function parseTilesCSV(text) {
   const out = [];
@@ -2171,6 +2184,7 @@ export default function KitchenDesigner() {
   const [showFurniture, setShowFurniture] = useState(false);
   const tileFileRef = useRef(null);
   const tileCsvRef = useRef(null);
+  const calepJsonRef = useRef(null);
   const [activeRoomId, setActiveRoomId] = useState(initData.project.rooms[0].id);
   const [selectedUid, setSelectedUid] = useState(null);
   const [selectedWallIndex, setSelectedWallIndex] = useState(null);
@@ -2940,6 +2954,56 @@ export default function KitchenDesigner() {
     };
     reader.readAsText(file);
   }
+  function handleCalepinageJson(e) {
+    const file = e.target.files?.[0]; e.target.value = "";
+    if (!file || !activeRoom) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      let sc = null;
+      try { sc = parseSimulateurCarrelage(JSON.parse(String(reader.result))); } catch { sc = null; }
+      if (!sc) { setImportError("Fichier de calepinage non reconnu (attendu : export JSON « simulateur-carrelage »)."); return; }
+      const num = (v) => parseFloat(String(v ?? "").replace(",", "."));
+      const sz = window.prompt(`Calepinage de ${sc.cols} × ${sc.rows} carreaux. Taille d'un carreau en cm (ex. 20 ou 20x20) :`, "20");
+      if (sz == null) return;
+      const [w0, h0] = sz.split(/[x×*]/i).map(num), w = w0 > 0 ? w0 : NaN, h = h0 > 0 ? h0 : w;
+      if (!(w > 0) || !(h > 0)) { setImportError("Taille de carreau invalide."); return; }
+      const jIn = window.prompt("Largeur des joints en mm :", "2");
+      if (jIn == null) return;
+      const joint = Math.max(0, num(jIn) || 0), j = joint / 10, tw = w + j, th = h + j;
+      // Carreaux du catalogue : un par texture, réutilisé si déjà importé (même id d'origine).
+      const idOf = (tex) => "sc-" + tex, known = new Set(tiles.map((x) => x.id));
+      const used = new Set(sc.cells.flat().filter(Boolean).map((c) => c.tex));
+      const fresh = sc.textures.filter((t) => used.has(t.id) && !known.has(idOf(t.id))).map((t) => ({ id: idOf(t.id), name: String(t.name || "Carreau").replace(/\.[a-z0-9]+$/i, ""), w, h, joint, color: "#b9b6b0", finish: "mat", image: t.dataUrl }));
+      const texOk = new Set(sc.textures.map((t) => t.id));
+      // Carreau de base = le plus fréquent ; les autres deviennent des exceptions, les rotations des quarts de tour.
+      const cnt = {}; sc.cells.flat().forEach((c) => { if (c && texOk.has(c.tex)) cnt[c.tex] = (cnt[c.tex] || 0) + 1; });
+      const baseTex = Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a])[0];
+      if (!baseTex) { setImportError("Le calepinage ne contient aucun carreau."); return; }
+      const overrides = {}, rots = {};
+      sc.cells.forEach((row, k) => row.forEach((cell, i) => {
+        const key = i + "," + (sc.rows - 1 - k); // ligne 0 du fichier = haut du plan
+        if (!cell || !texOk.has(cell.tex)) { overrides[key] = "none"; return; }
+        if (cell.tex !== baseTex) overrides[key] = idOf(cell.tex);
+        if (cell.q) rots[key] = cell.q;
+      }));
+      // Calage sur le coin haut-gauche de la pièce, d'après la part visible des carreaux coupés.
+      const xs = activeRoom.vertices.map((v) => v.x), ys = activeRoom.vertices.map((v) => v.y), bx0 = Math.min(...xs), by0 = Math.min(...ys);
+      const offX = bx0 - (1 - sc.edges.left) * tw - j / 2;
+      const offY = by0 - (1 - sc.edges.top) * th + (sc.rows - 1) * th + j / 2 + h;
+      const W = (sc.cols - 2 + sc.edges.left + sc.edges.right) * tw, H = (sc.rows - 2 + sc.edges.top + sc.edges.bottom) * th;
+      const rw = Math.max(...xs) - bx0, rh = Math.max(...ys) - by0;
+      setTiles((ts) => [...ts, ...fresh]);
+      const cur = zoneCfgOf(activeRoom, "floor") || defaultZoneCfg(idOf(baseTex), activeRoom.height);
+      writeZone("floor", { ...cur, tileId: idOf(baseTex), tile2Id: null, pattern: "grid", rotation: 0, offX: Math.round(offX * 10) / 10, offY: Math.round(offY * 10) / 10, rand90: false, variation: 0, overrides, rots });
+      setTileZone("floor"); setAuto(null);
+      const fmt = (v) => Math.round(v) + " cm";
+      setImportError(Math.abs(W - rw) > 5 || Math.abs(H - rh) > 5
+        ? `Calepinage importé (${fresh.length} carreau(x) ajouté(s) au catalogue). Attention : il couvre ${fmt(W)} × ${fmt(H)} alors que la pièce mesure ${fmt(rw)} × ${fmt(rh)} — vérifie la taille des carreaux, ou ajuste le point de départ.`
+        : "");
+      viewTop();
+    };
+    reader.readAsText(file);
+  }
   function viewTop() {
     const t = three.current;
     if (!t || !activeRoom) return;
@@ -3406,6 +3470,7 @@ export default function KitchenDesigner() {
                 <div className="section-label">Catalogue de carreaux</div>
                 <input ref={tileFileRef} type="file" accept="image/*" style={{ display: "none" }} onChange={(e) => handleTilePhoto(e, tileSel)} />
                 <input ref={tileCsvRef} type="file" accept=".csv,.txt,text/csv,text/plain" style={{ display: "none" }} onChange={handleTilesCsv} />
+                <input ref={calepJsonRef} type="file" accept=".json,application/json" style={{ display: "none" }} onChange={handleCalepinageJson} />
                 {tiles.map((x) => (
                   <div key={x.id} className={`tile-row ${tileSel === x.id ? "selected" : ""}`}>
                     <div className="top" onClick={() => setTileSel(tileSel === x.id ? null : x.id)}>
@@ -3444,6 +3509,7 @@ export default function KitchenDesigner() {
                 <div className="row-actions">
                   <button className="btn primary" onClick={() => addTile({})}>+ Nouveau carreau</button>
                   <button className="btn" onClick={() => tileCsvRef.current?.click()}>Importer (CSV)</button>
+                  <button className="btn" disabled={!activeRoom} onClick={() => calepJsonRef.current?.click()} title="Export JSON du simulateur de carrelage : ajoute ses carreaux au catalogue et pose la grille sur le sol de la pièce active">Importer un calepinage (JSON)</button>
                   {tiles.length === 0 && <button className="btn" onClick={() => setTiles(TILE_SAMPLES.map((x) => ({ ...x, id: uid(), image: null })))}>Ajouter des exemples</button>}
                 </div>
                 <div className="menu-note">CSV : nom ; largeur ; hauteur ; joint (mm) ; couleur (#rrggbb) ; finition (mat / brillant)</div>
