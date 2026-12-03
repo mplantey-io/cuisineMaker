@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
+import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 
 // ---------------------------------------------------------------------------
 // Catalogue unifié — tout objet est placé librement (x, y, angle) dans une
@@ -706,6 +707,8 @@ function buildHerringboneSVGString(floor, clipId, vertices, minX, minY, maxX, ma
   const body = `<g clip-path="url(#${clipId})">${bg}<g transform="rotate(${floor.rotation || 0} ${cx} ${cy})">${planksSvg}</g></g>`;
   return { clipDef, body };
 }
+// Filtrage anisotrope maximal du GPU (mis à jour à la création du rendu 3D) : garde le motif du sol net en vue rasante.
+let MAX_ANISO = 8;
 // --- texture canvas (3D) construite à partir de la même géométrie que le SVG ---
 function finalizeFloorTexture(canvas, tileWidthCm, tileHeightCm, rotationDeg) {
   const texture = new THREE.CanvasTexture(canvas);
@@ -715,6 +718,7 @@ function finalizeFloorTexture(canvas, tileWidthCm, tileHeightCm, rotationDeg) {
   texture.center.set(0.5, 0.5);
   texture.rotation = ((rotationDeg || 0) * Math.PI) / 180;
   texture.repeat.set(1 / (tileWidthCm / 100), 1 / (tileHeightCm / 100));
+  texture.anisotropy = MAX_ANISO;
   texture.needsUpdate = true;
   return texture;
 }
@@ -1272,7 +1276,7 @@ async function buildTileCell(tile, tile2, cfg) {
   let C = clamp(Math.round(100 / tw), 2, 30), R = clamp(Math.round(100 / th), 2, 30);
   R = Math.ceil(R / n) * n;
   if (pat === "checker") { if (C % 2) C++; if (R % 2) R++; }
-  const W = C * tw, H = R * th, ppc = Math.min(12, 2048 / Math.max(W, H));
+  const W = C * tw, H = R * th, ppc = Math.min(16, 4096 / Math.max(W, H));
   const pxW = Math.max(2, Math.round(W * ppc)), pxH = Math.max(2, Math.round(H * ppc)), sx = pxW / W, sy = pxH / H;
   const mk = () => { const c = document.createElement("canvas"); c.width = pxW; c.height = pxH; return [c, c.getContext("2d")]; };
   const [cMap, ctx] = mk(), [cBump, bctx] = mk(), [cRough, rctx] = mk();
@@ -1303,7 +1307,7 @@ async function buildTileCell(tile, tile2, cfg) {
       });
     }
   }
-  const mkTex = (cv, srgb) => { const tx = new THREE.CanvasTexture(cv); tx.wrapS = tx.wrapT = THREE.RepeatWrapping; tx.anisotropy = 8; if (srgb) tx.colorSpace = THREE.SRGBColorSpace; return tx; };
+  const mkTex = (cv, srgb) => { const tx = new THREE.CanvasTexture(cv); tx.wrapS = tx.wrapT = THREE.RepeatWrapping; tx.anisotropy = MAX_ANISO; if (srgb) tx.colorSpace = THREE.SRGBColorSpace; return tx; };
   const cell = { map: mkTex(cMap, true), bump: mkTex(cBump, false), rough: mkTex(cRough, false), W, H };
   tileCellCache.set(key, cell);
   if (tileCellCache.size > 40) { const k = tileCellCache.keys().next().value; const o = tileCellCache.get(k); [o.map, o.bump, o.rough].forEach((x) => x.dispose()); tileCellCache.delete(k); }
@@ -1334,7 +1338,7 @@ async function buildZoneTexture(cfg, byId, pts, isFloor, baseColor) {
   const j = tile.joint / 10, tw = tile.w + j, th = tile.h + j, n = patternRows(cfg);
   const qx0 = Math.min(...qs.map((q) => q[0])) - tw, qx1 = Math.max(...qs.map((q) => q[0])) + tw;
   const qy0 = Math.min(...qs.map((q) => q[1])) - th, qy1 = Math.max(...qs.map((q) => q[1])) + th;
-  const W = qx1 - qx0, H = qy1 - qy0, ppc = Math.min(10, 2048 / Math.max(W, H)), sx = ppc;
+  const W = qx1 - qx0, H = qy1 - qy0, ppc = Math.min(16, 4096 / Math.max(W, H)), sx = ppc;
   const pxW = Math.max(2, Math.round(W * ppc)), pxH = Math.max(2, Math.round(H * ppc)), k = 0.5;
   const mk = (kk) => { const c = document.createElement("canvas"); c.width = Math.max(2, Math.round(pxW * kk)); c.height = Math.max(2, Math.round(pxH * kk)); const g = c.getContext("2d"); g.setTransform(kk, 0, 0, kk, 0, 0); return [c, g]; };
   const [cMap, ctx] = mk(1), [cBump, bctx] = mk(k), [cRough, rctx] = mk(k);
@@ -1378,7 +1382,7 @@ async function buildZoneTexture(cfg, byId, pts, isFloor, baseColor) {
       }
     }
   }
-  const mkTex = (cv, srgb) => { const tx = new THREE.CanvasTexture(cv); tx.anisotropy = 8; if (srgb) tx.colorSpace = THREE.SRGBColorSpace; return tx; };
+  const mkTex = (cv, srgb) => { const tx = new THREE.CanvasTexture(cv); tx.anisotropy = MAX_ANISO; if (srgb) tx.colorSpace = THREE.SRGBColorSpace; return tx; };
   const cell = { map: mkTex(cMap, true), bump: mkTex(cBump, false), rough: mkTex(cRough, false), W, H, qx0, qy0 };
   tileCellCache.set(key, cell);
   if (tileCellCache.size > 40) { const kk = tileCellCache.keys().next().value; const o = tileCellCache.get(kk); [o.map, o.bump, o.rough].forEach((x) => x.dispose()); tileCellCache.delete(kk); }
@@ -1516,7 +1520,7 @@ function makeTileMaterial(cell, cfg, isFloor) {
   const T = new THREE.Matrix3().set(1, 0, -ox, 0, 1, -oy, 0, 0, 1), Rm = new THREE.Matrix3().set(c, sn, 0, -sn, c, 0, 0, 0, 1);
   const S = new THREE.Matrix3().set(100 / cell.W, 0, -(cell.qx0 || 0) / cell.W, 0, 100 / cell.H, -(cell.qy0 || 0) / cell.H, 0, 0, 1);
   const m = new THREE.Matrix3().copy(S).multiply(Rm).multiply(T);
-  const prep = (src) => { const t = src.clone(); t.matrixAutoUpdate = false; t.matrix.copy(m); t.needsUpdate = true; return t; };
+  const prep = (src) => { const t = src.clone(); t.anisotropy = MAX_ANISO; t.matrixAutoUpdate = false; t.matrix.copy(m); t.needsUpdate = true; return t; };
   return new THREE.MeshStandardMaterial({ map: prep(cell.map), bumpMap: prep(cell.bump), bumpScale: 1.2, roughnessMap: prep(cell.rough), roughness: 1, metalness: 0, side: isFloor ? THREE.DoubleSide : THREE.FrontSide });
 }
 // Quantités par pièce et par surface (m², nombre de carreaux avec chutes).
@@ -2264,12 +2268,22 @@ export default function KitchenDesigner() {
     container.appendChild(renderer.domElement);
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // rendu plus réaliste : tonalité neutre (couleurs des carreaux préservées) et éclairage d'ambiance
+    // par une pièce virtuelle (lumière indirecte douce + reflets sur les surfaces brillantes)
+    renderer.toneMapping = THREE.NeutralToneMapping;
+    renderer.toneMappingExposure = 1.0;
+    MAX_ANISO = renderer.capabilities.getMaxAnisotropy() || 8;
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    pmrem.dispose();
+    scene.environment = envTex;
+    scene.environmentIntensity = 0.45;
 
-    scene.add(new THREE.HemisphereLight(0xffffff, 0xb9b3a8, 1.5));
-    const dir = new THREE.DirectionalLight(0xffffff, 1.0);
+    scene.add(new THREE.HemisphereLight(0xffffff, 0xb9b3a8, 0.25));
+    const dir = new THREE.DirectionalLight(0xfff4e6, 1.6);
     dir.position.set(3, 5, 2);
     dir.castShadow = true;
-    dir.shadow.mapSize.set(2048, 2048);
+    dir.shadow.mapSize.set(2048, 2048); dir.shadow.radius = 3;
     dir.shadow.bias = -0.0004; dir.shadow.normalBias = 0.02;
     scene.add(dir); scene.add(dir.target);
 
@@ -2359,6 +2373,7 @@ export default function KitchenDesigner() {
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);
       resizeObserver.disconnect();
+      envTex.dispose();
       renderer.dispose();
       if (container.contains(renderer.domElement)) container.removeChild(renderer.domElement);
       three.current = null;
@@ -2382,8 +2397,8 @@ export default function KitchenDesigner() {
     const floorMat = floorZone && floorCell
       ? makeTileMaterial(floorCell, floorZone, true)
       : floorTexture
-        ? new THREE.MeshStandardMaterial({ map: floorTexture, roughness: 1, side: THREE.DoubleSide })
-        : new THREE.MeshStandardMaterial({ color: floorCfg.color || DEFAULT_FLOOR.color, roughness: 1, side: THREE.DoubleSide });
+        ? new THREE.MeshStandardMaterial({ map: floorTexture, roughness: 0.8, side: THREE.DoubleSide })
+        : new THREE.MeshStandardMaterial({ color: floorCfg.color || DEFAULT_FLOOR.color, roughness: 0.8, side: THREE.DoubleSide });
     const floorMesh = new THREE.Mesh(floorGeo, floorMat);
     floorMesh.receiveShadow = true;
     floorMesh.userData.zone = "floor";
