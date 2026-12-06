@@ -1311,8 +1311,23 @@ async function buildTileCell(tile, tile2, cfg) {
   const mkTex = (cv, srgb) => { const tx = new THREE.CanvasTexture(cv); tx.wrapS = tx.wrapT = THREE.RepeatWrapping; tx.anisotropy = MAX_ANISO; if (srgb) tx.colorSpace = THREE.SRGBColorSpace; return tx; };
   const cell = { map: mkTex(cMap, true), bump: mkTex(cBump, false), rough: mkTex(cRough, false), W, H };
   tileCellCache.set(key, cell);
-  if (tileCellCache.size > 40) { const k = tileCellCache.keys().next().value; const o = tileCellCache.get(k); [o.map, o.bump, o.rough].forEach((x) => x.dispose()); tileCellCache.delete(k); }
   return cell;
+}
+// Libère la mémoire (GPU et canvas) des textures du cache qui ne servent plus : seules restent celles affichées
+// et celles de l'affichage précédent (encore attachées aux maillages jusqu'à leur reconstruction).
+const preparedTiles = new WeakMap(); // cellule → (placement → textures prêtes pour la 3D)
+function pruneTileCache(keep) {
+  for (const [k, cell] of tileCellCache) {
+    if (keep.has(cell)) continue;
+    (preparedTiles.get(cell) || new Map()).forEach((pr) => [pr.map, pr.bump, pr.rough].forEach((x) => x.dispose()));
+    preparedTiles.delete(cell);
+    [cell.map, cell.bump, cell.rough].forEach((x) => { x.dispose(); if (x.image) { x.image.width = 0; x.image.height = 0; } });
+    tileCellCache.delete(k);
+  }
+}
+// Libère géométries, matériaux et toutes leurs textures d'objets 3D retirés de la scène.
+function disposeObjects(objs) {
+  objs.forEach((o) => o.traverse((c) => { c.geometry?.dispose(); if (c.material) { if (!c.material.userData.sharedMaps) ["map", "bumpMap", "roughnessMap"].forEach((k) => c.material[k]?.dispose()); c.material.dispose(); } }));
 }
 // --- Carreau par carreau : textures non périodiques (exceptions) et repérage d'un carreau cliqué ---
 function hash2(a, b, sd) { let h = Math.imul(a | 0, 374761393) ^ Math.imul(b | 0, 668265263) ^ Math.imul(sd | 0, 2147483647); h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; }
@@ -1430,7 +1445,6 @@ async function buildZoneTexture(cfg, byId, pts, isFloor, baseColor) {
   const mkTex = (cv, srgb) => { const tx = new THREE.CanvasTexture(cv); tx.anisotropy = MAX_ANISO; if (srgb) tx.colorSpace = THREE.SRGBColorSpace; return tx; };
   const cell = { map: mkTex(cMap, true), bump: mkTex(cBump, false), rough: mkTex(cRough, false), W, H, qx0, qy0 };
   tileCellCache.set(key, cell);
-  if (tileCellCache.size > 40) { const kk = tileCellCache.keys().next().value; const o = tileCellCache.get(kk); [o.map, o.bump, o.rough].forEach((x) => x.dispose()); tileCellCache.delete(kk); }
   return cell;
 }
 function TileSubgrid({ q, tile, jointColor, sw }) {
@@ -1562,8 +1576,20 @@ function makeTileMaterial(cell, cfg, isFloor) {
   const T = new THREE.Matrix3().set(1, 0, -ox, 0, 1, -oy, 0, 0, 1), Rm = new THREE.Matrix3().set(c, sn, 0, -sn, c, 0, 0, 0, 1);
   const S = new THREE.Matrix3().set(100 / cell.W, 0, -(cell.qx0 || 0) / cell.W, 0, 100 / cell.H, -(cell.qy0 || 0) / cell.H, 0, 0, 1);
   const m = new THREE.Matrix3().copy(S).multiply(Rm).multiply(T);
-  const prep = (src) => { const t = src.clone(); t.anisotropy = MAX_ANISO; t.matrixAutoUpdate = false; t.matrix.copy(m); t.needsUpdate = true; return t; };
-  return new THREE.MeshStandardMaterial({ map: prep(cell.map), bumpMap: prep(cell.bump), bumpScale: 1.2, roughnessMap: prep(cell.rough), roughness: 1, metalness: 0, side: isFloor ? THREE.DoubleSide : THREE.FrontSide });
+  // Textures préparées réutilisées tant que l'image et son placement ne changent pas : sinon chaque reconstruction
+  // de la scène (un clic de pinceau, un réglage) renverrait toutes les images à la carte graphique.
+  const key = m.elements.map((x) => x.toFixed(6)).join(",");
+  let byKey = preparedTiles.get(cell);
+  if (!byKey) { byKey = new Map(); preparedTiles.set(cell, byKey); }
+  let pr = byKey.get(key);
+  if (!pr) {
+    const prep = (src) => { const t = src.clone(); t.anisotropy = MAX_ANISO; t.matrixAutoUpdate = false; t.matrix.copy(m); t.needsUpdate = true; return t; };
+    pr = { map: prep(cell.map), bump: prep(cell.bump), rough: prep(cell.rough) };
+    byKey.set(key, pr);
+  }
+  const mat = new THREE.MeshStandardMaterial({ map: pr.map, bumpMap: pr.bump, bumpScale: 1.2, roughnessMap: pr.rough, roughness: 1, metalness: 0, side: isFloor ? THREE.DoubleSide : THREE.FrontSide });
+  mat.userData.sharedMaps = true; // textures possédées par le cache, libérées par pruneTileCache
+  return mat;
 }
 // Quantités par pièce et par surface (m², nombre de carreaux avec chutes).
 function polyAreaCm2(v) { let a = 0; v.forEach((p, i) => { const q = v[(i + 1) % v.length]; a += p.x * q.y - q.x * p.y; }); return Math.abs(a) / 2; }
@@ -2426,7 +2452,8 @@ export default function KitchenDesigner() {
   useEffect(() => {
     const t = three.current;
     if (!t || !activeRoom) return;
-    t.roomGroup.traverse((c) => { c.geometry?.dispose(); c.material?.map?.dispose(); c.material?.dispose(); });
+    // anciens objets libérés seulement après création des nouveaux : three.js garde ainsi ses shaders compilés
+    const oldRoom = [...t.roomGroup.children];
     t.roomGroup.clear();
     const hM = activeRoom.height / 100;
     const shapePts = activeRoom.vertices.map((v) => new THREE.Vector2(v.x / 100, -(v.y / 100)));
@@ -2462,10 +2489,16 @@ export default function KitchenDesigner() {
     sc.near = 0.1; sc.far = span * 4 + hM * 2;
     sc.updateProjectionMatrix();
     t.updateCamera();
+    disposeObjects(oldRoom);
   }, [activeRoom, show3D, tileCells]);
 
   // --- carrelage : textures périodiques par surface (sol, murs) de la pièce active ---
+  const shownCellsRef = useRef({});
+  const plan2D = mode === "carrelage" && tileView === "plan";
   useEffect(() => {
+    // Plan de pose 2D affiché : la vue 3D est cachée, inutile de recalculer (et d'envoyer à la carte graphique) ses textures à chaque clic.
+    // Elles sont reconstruites au retour en 3D.
+    if (plan2D) return;
     let cancelled = false;
     (async () => {
       const byId = Object.fromEntries(tiles.map((x) => [x.id, x])), out = {};
@@ -2485,10 +2518,13 @@ export default function KitchenDesigner() {
           out[key] = await buildZoneTexture(cfg, byId, pts, key === "floor", base);
         } else out[key] = await buildTileCell(tile, cfg.tile2Id ? byId[cfg.tile2Id] : null, cfg);
       }
-      if (!cancelled) setTileCells(out);
+      if (cancelled) return;
+      pruneTileCache(new Set([...Object.values(out), ...Object.values(shownCellsRef.current)]));
+      shownCellsRef.current = out;
+      setTileCells(out);
     })();
     return () => { cancelled = true; };
-  }, [activeRoom?.tiling, tiles, activeRoom?.id, activeRoom?.wallColor, activeRoom?.floor?.color]);
+  }, [activeRoom?.tiling, tiles, activeRoom?.id, activeRoom?.wallColor, activeRoom?.floor?.color, plan2D]);
 
   useEffect(() => { setLot([]); }, [tileZone, activeRoomId]);
   useEffect(() => { setAuto(null); }, [activeRoomId]);
@@ -2591,7 +2627,7 @@ export default function KitchenDesigner() {
   useEffect(() => {
     const t = three.current;
     if (!t || !activeRoom) return;
-    t.wallGroup.traverse((c) => { c.geometry?.dispose(); if (c.material) { ['map', 'bumpMap', 'roughnessMap'].forEach((k) => c.material[k]?.dispose()); c.material.dispose(); } });
+    const oldWalls = [...t.wallGroup.children];
     t.wallGroup.clear();
     const openings = roomItemsComputed.filter((it) => isWallOpening(it.catalogEntry));
     const zones = {};
@@ -2601,6 +2637,7 @@ export default function KitchenDesigner() {
     });
     buildWallMeshes(activeRoom, openings, activeRoom.wallColor || DEFAULT_WALL, zones, mode !== "carrelage").forEach((m) => t.wallGroup.add(m));
     t.updateCamera();
+    disposeObjects(oldWalls);
   }, [activeRoom, roomItemsComputed, show3D, tileCells, mode]);
 
   // --- la sélection/édition de mur ne concerne que la pièce affichée ---
