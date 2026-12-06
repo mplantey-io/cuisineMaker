@@ -1231,6 +1231,7 @@ const TILE_PATTERNS = [
   { id: "bond3", label: "Décalée 1/3" },
   { id: "bond4", label: "Décalée 1/4" },
   { id: "checker", label: "Damier (2 carreaux)" },
+  { id: "herring", label: "Bâtons rompus (baguettes rectangulaires)" },
 ];
 const TILE_SAMPLES = [
   { name: "Grès cérame 60×60 gris", w: 60, h: 60, joint: 3, color: "#8f8f8c", finish: "mat" },
@@ -1321,7 +1322,52 @@ const hasExceptions = (cfg) => !!cfg && ((cfg.overrides && Object.keys(cfg.overr
 function zoneFrame(cfg, isFloor) { const th = ((cfg.rotation || 0) * Math.PI) / 180; return { c: Math.cos(th), s: Math.sin(th), ox: cfg.offX || 0, oy: (isFloor ? -1 : 1) * (cfg.offY || 0) }; }
 const toPattern = (f, u, v) => { const dx = u - f.ox, dy = v - f.oy; return [f.c * dx + f.s * dy, -f.s * dx + f.c * dy]; };
 const patternRows = (cfg) => (cfg.pattern === "bond2" ? 2 : cfg.pattern === "bond3" ? 3 : cfg.pattern === "bond4" ? 4 : 1);
+// Bâtons rompus : paires (m, p) d'un baguette couchée H et d'une baguette debout V, emplacements a×b (joint compris).
+// H(m,p) en (m·a + p·b, m·a − p·b), V juste à droite, descendu de b − a : pavage sans trou pour toutes proportions.
+// Clé de case : c = 2m (H) ou 2m+1 (V), r = p.
+const herringDims = (tile) => { const j = tile.joint / 10, L = Math.max(tile.w, tile.h), W = Math.min(tile.w, tile.h); return { j, L, W, a: W + j, b: L + j }; };
+function herringSlots(a, b, m, p) {
+  const ox = m * a + p * b, oy = m * a - p * b;
+  return [{ c: 2 * m, r: p, sx: ox, sy: oy, sw: b, sh: a, vert: false }, { c: 2 * m + 1, r: p, sx: ox + b, sy: oy - (b - a), sw: a, sh: b, vert: true }];
+}
+// Carreaux d'une surface dans le repère du calepinage (y vers le haut) : case (c, r), rectangle du carreau (x, y, w, h),
+// emplacement joint compris (sx, sy, sw, sh) et orientation de base k0 (quarts de tour) de l'image du carreau.
+function patternTiles(cfg, tile, qx0, qx1, qy0, qy1) {
+  const out = [];
+  if (cfg.pattern === "herring") {
+    const { j, a, b } = herringDims(tile), lying = tile.w >= tile.h;
+    const ms = [], ps = []; [[qx0, qy0], [qx0, qy1], [qx1, qy0], [qx1, qy1]].forEach(([X, Y]) => { ms.push((X + Y) / (2 * a)); ps.push((X - Y) / (2 * b)); });
+    for (let m = Math.floor(Math.min(...ms)) - 2; m <= Math.ceil(Math.max(...ms)) + 2; m++) {
+      for (let p = Math.floor(Math.min(...ps)) - 2; p <= Math.ceil(Math.max(...ps)) + 2; p++) {
+        herringSlots(a, b, m, p).forEach((s) => {
+          if (s.sx > qx1 || s.sx + s.sw < qx0 || s.sy > qy1 || s.sy + s.sh < qy0) return;
+          out.push({ ...s, x: s.sx + j / 2, y: s.sy + j / 2, w: s.sw - j, h: s.sh - j, k0: s.vert === lying ? 1 : 0 });
+        });
+      }
+    }
+    return out;
+  }
+  const n = patternRows(cfg), j = tile.joint / 10, tw = tile.w + j, th = tile.h + j;
+  for (let r = Math.floor(qy0 / th); r <= Math.ceil(qy1 / th); r++) {
+    const shift = n > 1 ? ((((r % n) + n) % n) / n) * tw : 0;
+    for (let c = Math.floor((qx0 - shift) / tw); c <= Math.ceil((qx1 - shift) / tw); c++) {
+      out.push({ c, r, sx: c * tw + shift, sy: r * th, sw: tw, sh: th, x: c * tw + shift + j / 2, y: r * th + j / 2, w: tile.w, h: tile.h, k0: 0 });
+    }
+  }
+  return out;
+}
+// Orientation finale d'un carreau : rotations demandées (pinceau, lot, aléatoire) ; en bâtons rompus, seuls les demi-tours gardent la baguette dans son emplacement.
+const tileTurns = (cfg, q, kr) => (cfg.pattern === "herring" ? (q.k0 + (kr & 2)) % 4 : kr);
+const fitsSlot = (t, base, q, K) => Math.abs((K % 2 ? t.h : t.w) - q.w) < 0.01 && Math.abs((K % 2 ? t.w : t.h) - q.h) < 0.01 && Math.abs(t.joint - base.joint) < 0.01;
 function patternSlot(cfg, tile, q) {
+  if (cfg.pattern === "herring") {
+    const { a, b } = herringDims(tile), m0 = Math.floor((q[0] + q[1]) / (2 * a)), p0 = Math.floor((q[0] - q[1]) / (2 * b));
+    for (let m = m0 - 2; m <= m0 + 2; m++) for (let p = p0 - 2; p <= p0 + 2; p++) {
+      const s = herringSlots(a, b, m, p).find((z) => q[0] >= z.sx && q[0] < z.sx + z.sw && q[1] >= z.sy && q[1] < z.sy + z.sh);
+      if (s) return [s.c, s.r];
+    }
+    return [2 * m0, p0];
+  }
   const n = patternRows(cfg), j = tile.joint / 10, tw = tile.w + j, th = tile.h + j, r = Math.floor(q[1] / th);
   return [Math.floor((q[0] - (((r % n) + n) % n / n) * tw) / tw), r];
 }
@@ -1335,7 +1381,7 @@ async function buildZoneTexture(cfg, byId, pts, isFloor, baseColor) {
   if (tileCellCache.has(key)) return tileCellCache.get(key);
   const imgs = {}; await Promise.all([...used].map(async (id) => { imgs[id] = await loadTileImage(byId[id]); }));
   const f = zoneFrame(cfg, isFloor), qs = pts.map((pt) => toPattern(f, pt[0], pt[1]));
-  const j = tile.joint / 10, tw = tile.w + j, th = tile.h + j, n = patternRows(cfg);
+  const j = tile.joint / 10, tw = tile.w + j, th = tile.h + j;
   const qx0 = Math.min(...qs.map((q) => q[0])) - tw, qx1 = Math.max(...qs.map((q) => q[0])) + tw;
   const qy0 = Math.min(...qs.map((q) => q[1])) - th, qy1 = Math.max(...qs.map((q) => q[1])) + th;
   const W = qx1 - qx0, H = qy1 - qy0, ppc = Math.min(16, 4096 / Math.max(W, H)), sx = ppc;
@@ -1346,15 +1392,14 @@ async function buildZoneTexture(cfg, byId, pts, isFloor, baseColor) {
   bctx.fillStyle = "#000"; bctx.fillRect(0, 0, pxW, pxH);
   rctx.fillStyle = "#f2f2f2"; rctx.fillRect(0, 0, pxW, pxH);
   const variation = (cfg.variation || 0) / 100, canRot = !!cfg.rand90 && Math.abs(tile.w - tile.h) < 0.01;
-  for (let r = Math.floor(qy0 / th); r <= Math.ceil(qy1 / th); r++) {
-    const shift = n > 1 ? ((((r % n) + n) % n) / n) * tw : 0;
-    for (let c = Math.floor((qx0 - shift) / tw); c <= Math.ceil((qx1 - shift) / tw); c++) {
-      const o = ov[c + "," + r], none = o === "none";
+  {
+    for (const q of patternTiles(cfg, tile, qx0, qx1, qy0, qy1)) {
+      const { c, r } = q, o = ov[c + "," + r], none = o === "none";
       const t = none ? null : byId[o] || (tile2 && (((c + r) % 2) + 2) % 2 === 1 ? tile2 : tile);
-      if (none) { ctx.fillStyle = baseColor; ctx.fillRect((c * tw + shift - qx0) * sx, (qy1 - (r * th + th)) * sx, tw * sx, th * sx); continue; }
-      const x = (c * tw + shift + j / 2 - qx0) * sx, y = (qy1 - (r * th + j / 2 + tile.h)) * sx, w = tile.w * sx, h = tile.h * sx, im = imgs[t.id];
-      const kr = tileRotOf(cfg, c, r, canRot), sw_ = kr % 2 ? t.h : t.w, sh_ = kr % 2 ? t.w : t.h, rough = t.finish === "brillant" ? "#3a3a3a" : "#bfbfbf";
-      if (sameTileDims(t, tile, kr)) {
+      if (none) { ctx.fillStyle = baseColor; ctx.fillRect((q.sx - qx0) * sx, (qy1 - (q.sy + q.sh)) * sx, q.sw * sx, q.sh * sx); continue; }
+      const x = (q.x - qx0) * sx, y = (qy1 - (q.y + q.h)) * sx, w = q.w * sx, h = q.h * sx, im = imgs[t.id];
+      const kr = tileTurns(cfg, q, tileRotOf(cfg, c, r, canRot)), sw_ = kr % 2 ? t.h : t.w, sh_ = kr % 2 ? t.w : t.h, rough = t.finish === "brillant" ? "#3a3a3a" : "#bfbfbf";
+      if (fitsSlot(t, tile, q, kr)) {
         bctx.fillStyle = "#fff"; bctx.fillRect(x, y, w, h);
         rctx.fillStyle = rough; rctx.fillRect(x, y, w, h);
         ctx.save(); ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip();
@@ -1369,7 +1414,7 @@ async function buildZoneTexture(cfg, byId, pts, isFloor, baseColor) {
         ctx.fillStyle = cfg.jointColor || "#b9b6b0"; ctx.fillRect(x, y, w, h);
         bctx.fillStyle = "#000"; bctx.fillRect(x, y, w, h);
         rctx.fillStyle = "#f2f2f2"; rctx.fillRect(x, y, w, h);
-        for (let jj = 0; jj * pth < tile.h; jj++) for (let ii = 0; ii * ptw < tile.w; ii++) {
+        for (let jj = 0; jj * pth < q.h; jj++) for (let ii = 0; ii * ptw < q.w; ii++) {
           const px = x + (ii * ptw + jt / 2) * sx, py = y + (jj * pth + jt / 2) * sx, pw = sw_ * sx, ph = sh_ * sx;
           bctx.fillStyle = "#fff"; bctx.fillRect(px, py, pw, ph);
           rctx.fillStyle = rough; rctx.fillRect(px, py, pw, ph);
@@ -1430,7 +1475,7 @@ function TilePlan({ room, zoneKey, cfg, byId, openings, onPick, zoom, lotMode, l
   const pts = isFloor ? room.vertices.map((v) => [v.x, -v.y]) : [[0, 0], [w.L, 0], [w.L, lim], [0, lim]];
   const disp = isFloor ? room.vertices.map((v) => [v.x, v.y]) : pts.map((q) => [q[0], lim - q[1]]);
   const bx0 = Math.min(...disp.map((q) => q[0])), bx1 = Math.max(...disp.map((q) => q[0])), by0 = Math.min(...disp.map((q) => q[1])), by1 = Math.max(...disp.map((q) => q[1]));
-  const fr = zoneFrame(cfg, isFloor), qs = pts.map((q) => toPattern(fr, q[0], q[1])), j = tile.joint / 10, tw = tile.w + j, th = tile.h + j, n = patternRows(cfg);
+  const fr = zoneFrame(cfg, isFloor), qs = pts.map((q) => toPattern(fr, q[0], q[1])), j = tile.joint / 10, tw = tile.w + j, th = tile.h + j;
   const qx0 = Math.min(...qs.map((q) => q[0])) - tw, qx1 = Math.max(...qs.map((q) => q[0])) + tw, qy0 = Math.min(...qs.map((q) => q[1])) - th, qy1 = Math.max(...qs.map((q) => q[1])) + th;
   const total = Math.ceil((qx1 - qx0) / tw) * Math.ceil((qy1 - qy0) / th);
   if (total > 5000) return <div className="empty">Trop de carreaux pour le plan de pose ({total}). Utilise la vue 3D pour cette surface.</div>;
@@ -1440,17 +1485,14 @@ function TilePlan({ room, zoneKey, cfg, byId, openings, onPick, zoom, lotMode, l
   const baseColor = isFloor ? room.floor?.color || DEFAULT_FLOOR.color : room.wallColor || DEFAULT_WALL;
   const used = {}; [tile, tile2, ...Object.values(ov).map((id) => byId[id])].forEach((t) => { if (t) used[t.id] = t; });
   const rects = [];
-  for (let r = Math.floor(qy0 / th); r <= Math.ceil(qy1 / th); r++) {
-    const shift = n > 1 ? ((((r % n) + n) % n) / n) * tw : 0;
-    for (let c = Math.floor((qx0 - shift) / tw); c <= Math.ceil((qx1 - shift) / tw); c++) {
-      const x = c * tw + shift + j / 2, Y = -(r * th + j / 2 + tile.h);
-      const cs = [proj(x, Y), proj(x + tile.w, Y), proj(x, Y + tile.h), proj(x + tile.w, Y + tile.h)];
-      if (Math.max(...cs.map((q) => q[0])) < bx0 || Math.min(...cs.map((q) => q[0])) > bx1 || Math.max(...cs.map((q) => q[1])) < by0 || Math.min(...cs.map((q) => q[1])) > by1) continue;
-      const o = ov[c + "," + r], none = o === "none", t = none ? null : byId[o] || (tile2 && (((c + r) % 2) + 2) % 2 === 1 ? tile2 : tile);
-      const k = none ? 0 : tileRotOf(cfg, c, r, canRot);
-      rects.push({ c, r, x, Y, t, none, k, cen: proj(x + tile.w / 2, Y + tile.h / 2), same: none || sameTileDims(t, tile, k), exc: o !== undefined || !!(cfg.rots && cfg.rots[c + "," + r]) });
-    }
-  }
+  patternTiles(cfg, tile, qx0, qx1, qy0, qy1).forEach((p) => {
+    const { c, r, w: pw, h: ph } = p, x = p.x, Y = -(p.y + ph);
+    const cs = [proj(x, Y), proj(x + pw, Y), proj(x, Y + ph), proj(x + pw, Y + ph)];
+    if (Math.max(...cs.map((q) => q[0])) < bx0 || Math.min(...cs.map((q) => q[0])) > bx1 || Math.max(...cs.map((q) => q[1])) < by0 || Math.min(...cs.map((q) => q[1])) > by1) return;
+    const o = ov[c + "," + r], none = o === "none", t = none ? null : byId[o] || (tile2 && (((c + r) % 2) + 2) % 2 === 1 ? tile2 : tile);
+    const k = none ? 0 : tileTurns(cfg, p, tileRotOf(cfg, c, r, canRot));
+    rects.push({ c, r, x, Y, w: pw, h: ph, slot: { x: p.sx, Y: -(p.sy + p.sh), w: p.sw, h: p.sh }, t, none, k, cen: proj(x + pw / 2, Y + ph / 2), same: none || fitsSlot(t, tile, p, k), exc: o !== undefined || !!(cfg.rots && cfg.rots[c + "," + r]) });
+  });
   allRef.current = rects.filter((q) => q.cen[0] >= bx0 && q.cen[0] <= bx1 && q.cen[1] >= by0 && q.cen[1] <= by1).map((q) => q.c + "," + q.r);
   const lotSet = new Set(lot || []);
   const svgPt = (e) => { const sv = svgRef.current, pt = sv.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY; const m = sv.getScreenCTM(); return m ? pt.matrixTransform(m.inverse()) : pt; };
@@ -1484,15 +1526,15 @@ function TilePlan({ room, zoneKey, cfg, byId, openings, onPick, zoom, lotMode, l
         <rect x={bx0 - pad} y={by0 - pad} width={bx1 - bx0 + 2 * pad} height={by1 - by0 + 2 * pad} fill={cfg.jointColor || "#b9b6b0"} />
         <g transform={`matrix(${mat.join(" ")})`}>
           {rects.map((q) => {
-            const cx = q.x + tile.w / 2, cy = q.Y + tile.h / 2, m = Math.min(tile.w, tile.h) * 0.18;
+            const cx = q.x + q.w / 2, cy = q.Y + q.h / 2, m = Math.min(q.w, q.h) * 0.18;
             return (
               <g key={q.c + "," + q.r}>
                 {q.none
-                  ? <rect data-c={q.c} data-r={q.r} x={q.c * tw + (n > 1 ? ((((q.r % n) + n) % n) / n) * tw : 0)} y={-(q.r * th + th)} width={tw} height={th} fill={baseColor} stroke="#9aa5b1" strokeWidth={sw / 3} strokeDasharray={`${sw} ${sw}`} />
+                  ? <rect data-c={q.c} data-r={q.r} x={q.slot.x} y={q.slot.Y} width={q.slot.w} height={q.slot.h} fill={baseColor} stroke="#9aa5b1" strokeWidth={sw / 3} strokeDasharray={`${sw} ${sw}`} />
                   : q.same
-                    ? <rect data-c={q.c} data-r={q.r} x={q.x} y={q.Y} width={tile.w} height={tile.h} fill={q.t.image ? `url(#tp-${q.t.id}-${q.k})` : q.t.color} stroke={q.exc ? "#e2711d" : "none"} strokeWidth={sw / 2} />
-                    : <TileSubgrid q={q} tile={tile} jointColor={cfg.jointColor || "#b9b6b0"} sw={sw} />}
-                {lotSet.has(q.c + "," + q.r) && <rect x={q.x} y={q.Y} width={tile.w} height={tile.h} fill="rgba(31,111,147,0.35)" stroke="#1f6f93" strokeWidth={sw / 1.5} pointerEvents="none" />}
+                    ? <rect data-c={q.c} data-r={q.r} x={q.x} y={q.Y} width={q.w} height={q.h} fill={q.t.image ? `url(#tp-${q.t.id}-${q.k})` : q.t.color} stroke={q.exc ? "#e2711d" : "none"} strokeWidth={sw / 2} />
+                    : <TileSubgrid q={q} tile={{ w: q.w, h: q.h }} jointColor={cfg.jointColor || "#b9b6b0"} sw={sw} />}
+                {lotSet.has(q.c + "," + q.r) && <rect x={q.x} y={q.Y} width={q.w} height={q.h} fill="rgba(31,111,147,0.35)" stroke="#1f6f93" strokeWidth={sw / 1.5} pointerEvents="none" />}
                 {!q.none && <path d={`M${cx} ${cy - m} L${cx + m * 0.8} ${cy + m * 0.7} L${cx - m * 0.8} ${cy + m * 0.7} Z`} transform={`rotate(${q.k * 90} ${cx} ${cy})`} fill="#1d2733" opacity="0.4" pointerEvents="none" />}
               </g>
             );
@@ -1532,7 +1574,7 @@ function tilingSummary(rooms, items, tiles) {
     const add = (label, key, cfg, areaCm2) => {
       const tile = byId[cfg.tileId];
       if (!tile) return;
-      const pitch = (tile.w + tile.joint / 10) * (tile.h + tile.joint / 10), waste = (cfg.rotation || 0) % 90 !== 0 ? 1.15 : 1.1;
+      const pitch = (tile.w + tile.joint / 10) * (tile.h + tile.joint / 10), waste = (cfg.rotation || 0) % 90 !== 0 || cfg.pattern === "herring" ? 1.15 : 1.1;
       const ovs = Object.values(cfg.overrides || {}), area = Math.max(0, areaCm2 - ovs.length * pitch);
       const put = (lbl, t, a, cnt) => { zones.push({ room: room.name, label: lbl, tile: t, m2: a / 10000, count: cnt }); totals[t.id] = totals[t.id] || { tile: t, m2: 0, count: 0 }; totals[t.id].m2 += a / 10000; totals[t.id].count += cnt; };
       put(label, tile, area, Math.ceil((area / pitch) * waste));
@@ -2431,7 +2473,7 @@ export default function KitchenDesigner() {
       for (const [key, cfg] of zones) {
         const tile = cfg && byId[cfg.tileId];
         if (!tile) continue;
-        if (hasExceptions(cfg)) {
+        if (hasExceptions(cfg) || cfg.pattern === "herring") { // bâtons rompus : pas de cellule rectangulaire périodique simple
           let pts, base;
           if (key === "floor") { pts = activeRoom.vertices.map((v) => [v.x, -v.y]); base = activeRoom.floor?.color || DEFAULT_FLOOR.color; }
           else {
@@ -3449,10 +3491,13 @@ export default function KitchenDesigner() {
                     {zoneCfg && (
                       <>
                         <div className="field"><label>Disposition</label>
-                          <select className="select" value={zoneCfg.pattern} onChange={(e) => patchZone(tileZone, { pattern: e.target.value })}>
+                          <select className="select" value={zoneCfg.pattern} onChange={(e) => patchZone(tileZone, e.target.value === "herring" && !zoneCfg.rotation ? { pattern: "herring", rotation: 45 } : { pattern: e.target.value })}>
                             {TILE_PATTERNS.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
                           </select>
                         </div>
+                        {zoneCfg.pattern === "herring" && (
+                          <div className="menu-note">Bâtons rompus : baguettes alternées couchées / debout. Rotation 45° = chevrons d'axe vertical, 135° = axe horizontal, 0° = en escalier.{tileById[zoneCfg.tileId] && Math.abs(tileById[zoneCfg.tileId].w - tileById[zoneCfg.tileId].h) < 0.01 ? " Ce carreau est carré : choisis une baguette rectangulaire (ex. 7,5×30) pour obtenir l'effet." : ""}</div>
+                        )}
                         {zoneCfg.pattern === "checker" && (
                           <div className="field"><label>2e carreau du damier</label>
                             <select className="select" value={zoneCfg.tile2Id || ""} onChange={(e) => patchZone(tileZone, { tile2Id: e.target.value || null })}>
