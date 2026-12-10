@@ -30,6 +30,14 @@ function doorParts(w, d, h) {
     mbBox(w / 2 - t - 8, 98, 2.6, 12, 2, 2.4, OP_METAL),
   ];
 }
+// Huisserie seule (passage sans vantail) : deux montants + traverse.
+function doorFrameParts(w, d, h) {
+  const t = Math.min(4, w / 10);
+  return [
+    mbBox(-(w - t) / 2, 0, 0, t, h, d, OP_FRAME), mbBox((w - t) / 2, 0, 0, t, h, d, OP_FRAME),
+    mbBox(0, h - t, 0, Math.max(1, w - 2 * t), t, d, OP_FRAME),
+  ];
+}
 function doubleDoorParts(w, d, h) {
   const t = Math.min(4, w / 10), lw = Math.max(1, (w - 2 * t - 0.4) / 2);
   return [
@@ -492,6 +500,8 @@ const CATALOG = [
   // --- Ouvertures ---
   { id: "door", name: "Porte", group: "Ouvertures", band: "opening", symbol: "door", parts: (w, d) => doorParts(w, d, 200), color: "#eef3f6", height: 200, yOffset: 0, depthMin: 8, depthMax: 8, depthStep: 0, defaultDepth: 8, widthMin: 60, widthMax: 100, widthStep: 5, defaultWidth: 80 },
   { id: "double-door", name: "Porte double", group: "Ouvertures", band: "opening", symbol: "doubledoor", parts: (w, d) => doubleDoorParts(w, d, 200), color: "#eef3f6", height: 200, yOffset: 0, depthMin: 8, depthMax: 8, depthStep: 0, defaultDepth: 8, widthMin: 100, widthMax: 180, widthStep: 10, defaultWidth: 140 },
+  { id: "door-frame", name: "Porte sans vantail (montant seul)", group: "Ouvertures", band: "opening", symbol: "doorframe", parts: (w, d) => doorFrameParts(w, d, 200), color: "#eef3f6", height: 200, yOffset: 0, depthMin: 8, depthMax: 8, depthStep: 0, defaultDepth: 8, widthMin: 60, widthMax: 100, widthStep: 5, defaultWidth: 80, note: "Passage avec huisserie (montants + traverse), sans porte." },
+  { id: "double-door-frame", name: "Porte double sans vantaux (montant seul)", group: "Ouvertures", band: "opening", symbol: "doorframe", parts: (w, d) => doorFrameParts(w, d, 200), color: "#eef3f6", height: 200, yOffset: 0, depthMin: 8, depthMax: 8, depthStep: 0, defaultDepth: 8, widthMin: 100, widthMax: 180, widthStep: 10, defaultWidth: 140, note: "Grand passage avec huisserie (montants + traverse), sans portes." },
   { id: "window", name: "Fenêtre", group: "Ouvertures", band: "opening", symbol: "window", parts: (w, d) => windowParts(w, d, 120), color: "#eef3f6", height: 120, yOffset: 90, depthMin: 8, depthMax: 8, depthStep: 0, defaultDepth: 8, widthMin: 40, widthMax: 180, widthStep: 10, defaultWidth: 100 },
   { id: "bay-window", name: "Baie vitrée", group: "Ouvertures", band: "opening", symbol: "bay", parts: (w, d) => bayParts(w, d, 220), color: "#cfe8f0", height: 220, yOffset: 0, depthMin: 8, depthMax: 8, depthStep: 0, defaultDepth: 8, widthMin: 120, widthMax: 300, widthStep: 10, defaultWidth: 180 },
   { id: "shower-screen", name: "Paroi de douche", group: "Ouvertures", band: "opening", symbol: "glasswall", parts: (w, d) => glassScreenParts(w, d, 200), color: "#cfe8f0", height: 200, yOffset: 0, depthMin: 6, depthMax: 6, depthStep: 0, defaultDepth: 6, widthMin: 70, widthMax: 140, widthStep: 10, defaultWidth: 90 },
@@ -542,6 +552,25 @@ const DEFAULT_VERTICES = [
   { x: 280, y: -140 }, { x: 460, y: -140 }, { x: 460, y: 320 },
   { x: 0, y: 320 }, { x: 0, y: 0 }, { x: 280, y: 0 },
 ];
+
+// Sens de parcours attendu par roomEdges (normales vers l'extérieur) : aire signée positive (y vers le bas).
+function orientRoom(v) {
+  let s = 0;
+  v.forEach((a, i) => { const b = v[(i + 1) % v.length]; s += a.x * b.y - b.x * a.y; });
+  return s < 0 ? [...v].reverse() : v;
+}
+// Pièce « toute faite » : rectangle L × P, ou L entaillé d'une découpe a × b dans un coin (no, ne, so, se).
+function shapeVertices({ kind, w, d, a, b, corner }, ox = 0, oy = 0) {
+  const W = Math.max(20, w), D = Math.max(20, d), A = Math.min(Math.max(10, a), W - 10), B = Math.min(Math.max(10, b), D - 10);
+  const P = (x, y) => ({ x: ox + x, y: oy + y });
+  if (kind === "L") {
+    if (corner === "nw") return [P(A, 0), P(W, 0), P(W, D), P(0, D), P(0, B), P(A, B)];
+    if (corner === "se") return [P(0, 0), P(W, 0), P(W, D - B), P(W - A, D - B), P(W - A, D), P(0, D)];
+    if (corner === "sw") return [P(0, 0), P(W, 0), P(W, D), P(A, D), P(A, D - B), P(0, D - B)];
+    return [P(0, 0), P(W - A, 0), P(W - A, B), P(W, B), P(W, D), P(0, D)];
+  }
+  return [P(0, 0), P(W, 0), P(W, D), P(0, D)];
+}
 
 // Revêtement de sol par défaut d'une pièce — "none" = pas de motif (sol blanc uni).
 const DEFAULT_WALL = "#ece6dc";
@@ -893,6 +922,14 @@ function getSymbolShapes(item) {
       const hingeR = L(w / 2, 0), tipR = L(w / 2, half * 0.9), midR = L(0, 0);
       shapes.push({ type: "line", x1: hingeR.x, y1: hingeR.y, x2: tipR.x, y2: tipR.y });
       shapes.push({ type: "arc", x1: midR.x, y1: midR.y, x2: tipR.x, y2: tipR.y, r: half, rot: angleDeg });
+      break;
+    }
+    case "doorframe": {
+      // montants seuls : deux traits en travers de l'épaisseur, pas de débattement
+      [-w / 2 + 2, w / 2 - 2].forEach((lx) => {
+        const p1 = L(lx, -d / 2), p2 = L(lx, d / 2);
+        shapes.push({ type: "line", x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y });
+      });
       break;
     }
     case "window": {
@@ -2285,6 +2322,12 @@ export default function KitchenDesigner() {
   const [show3D, setShow3D] = useState(false);
   const [sun, setSun] = useState({ az: 55, el: 55 }); // lumière : orientation (° depuis le haut du plan, sens horaire) et hauteur (° au-dessus de l'horizon)
   const [importError, setImportError] = useState("");
+  const [roomShape, setRoomShape] = useState({ kind: "rect", w: 400, d: 300, a: 150, b: 120, corner: "ne" });
+  const [view, setView] = useState(null); // cadrage du plan 2D (viewBox, cm) — réglé à la main : boutons, molette, pincer, glisser le fond
+  const [draw, setDraw] = useState(null); // tracé au clic : { pts, raw, shift, typed, tol, preview }
+  const panRef = useRef(null);
+  const pinchRef = useRef(null);
+  const pointersRef = useRef(new Map());
 
   const containerRef = useRef(null);
   const svgRef = useRef(null);
@@ -2655,7 +2698,154 @@ export default function KitchenDesigner() {
     const wrapRect = wrapEl.getBoundingClientRect();
     setWallEditPos(screenPt ? { left: screenPt.x - wrapRect.left, top: screenPt.y - wrapRect.top } : null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wallEditIndex, edges]);
+  }, [wallEditIndex, edges, view]);
+
+  // --- cadrage du plan 2D : plus de recadrage automatique pendant l'édition ;
+  // on cadre la pièce seulement à son ouverture (ou via « Ajuster »), ensuite le zoom est libre ---
+  const viewBox = view || { x: bounds.minX, y: bounds.minY, w: bounds.w, h: bounds.h, ref: bounds.w };
+  function fitView() { setView({ x: bounds.minX, y: bounds.minY, w: bounds.w, h: bounds.h, ref: bounds.w }); }
+  useEffect(() => {
+    fitView();
+    setDraw(null);
+    if (activeRoom) {
+      const xs = activeRoom.vertices.map((v) => v.x), ys = activeRoom.vertices.map((v) => v.y);
+      setRoomShape((s) => ({ ...s, w: Math.round(Math.max(...xs) - Math.min(...xs)), d: Math.round(Math.max(...ys) - Math.min(...ys)) }));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeRoomId, activeProjectId]);
+  // repère écran du SVG (preserveAspectRatio « meet », centré) pour un cadrage v donné
+  function viewMetrics(v) {
+    const r = svgRef.current.getBoundingClientRect();
+    const s = Math.min(r.width / v.w, r.height / v.h) || 1;
+    return { s, ox: r.left + (r.width - v.w * s) / 2, oy: r.top + (r.height - v.h * s) / 2 };
+  }
+  function clientToView(cx, cy, v) { const m = viewMetrics(v); return { x: v.x + (cx - m.ox) / m.s, y: v.y + (cy - m.oy) / m.s }; }
+  function scaleView(v, f, p) {
+    const w = Math.min(20000, Math.max(40, v.w * f)); f = w / v.w;
+    return { ...v, x: p.x - (p.x - v.x) * f, y: p.y - (p.y - v.y) * f, w, h: v.h * f };
+  }
+  function zoomBy(f, cx, cy) {
+    setView((v) => { if (!v || !svgRef.current) return v; return scaleView(v, f, cx == null ? { x: v.x + v.w / 2, y: v.y + v.h / 2 } : clientToView(cx, cy, v)); });
+  }
+  const zoomByRef = useRef(zoomBy);
+  zoomByRef.current = zoomBy;
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const onWheel = (e) => { e.preventDefault(); zoomByRef.current(Math.exp(Math.max(-60, Math.min(60, e.deltaY)) * 0.004), e.clientX, e.clientY); };
+    svg.addEventListener("wheel", onWheel, { passive: false });
+    return () => svg.removeEventListener("wheel", onWheel);
+  }, []);
+
+  // --- fond du plan : glisser = déplacer la vue, deux doigts = zoom, simple clic = désélection (ou point du tracé) ---
+  function onPlanDown(e) {
+    if (e.button !== 0 && e.button !== 1) return;
+    if (e.button === 1) e.preventDefault();
+    svgRef.current?.setPointerCapture?.(e.pointerId);
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointersRef.current.size === 2) {
+      const [a, b] = [...pointersRef.current.values()];
+      pinchRef.current = { dist: Math.hypot(a.x - b.x, a.y - b.y) || 1, view: viewBox, mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } };
+      panRef.current = null;
+      return;
+    }
+    panRef.current = { cx: e.clientX, cy: e.clientY, view: viewBox, moved: false, button: e.button };
+    if (!draw) { setSelectedUid(null); setSelectedWallIndex(null); setWallEditIndex(null); }
+  }
+  function onPlanMove(e) {
+    const tracked = pointersRef.current.has(e.pointerId);
+    if (tracked) pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const pr = pinchRef.current;
+    if (pr && pointersRef.current.size === 2) {
+      const [a, b] = [...pointersRef.current.values()];
+      setView(scaleView(pr.view, pr.dist / Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)), clientToView(pr.mid.x, pr.mid.y, pr.view)));
+      return;
+    }
+    const pn = tracked ? panRef.current : null;
+    if (pn) {
+      const dx = e.clientX - pn.cx, dy = e.clientY - pn.cy;
+      if (pn.moved || Math.hypot(dx, dy) >= 5) {
+        pn.moved = true;
+        const s = viewMetrics(pn.view).s;
+        setView({ ...pn.view, x: pn.view.x - dx / s, y: pn.view.y - dy / s });
+        return;
+      }
+    }
+    if (draw) setDraw((d) => d && withPreview({ ...d, raw: clientToView(e.clientX, e.clientY, viewBox), shift: e.shiftKey, tol: 12 / viewMetrics(viewBox).s }));
+  }
+  function onPlanUp(e) {
+    pointersRef.current.delete(e.pointerId);
+    if (pointersRef.current.size < 2) pinchRef.current = null;
+    const pn = panRef.current;
+    panRef.current = null;
+    if (pn && !pn.moved && pn.button === 0 && draw) {
+      const d = withPreview({ ...draw, raw: clientToView(e.clientX, e.clientY, viewBox), shift: e.shiftKey, tol: 12 / viewMetrics(viewBox).s });
+      drawAddPoint(d);
+    }
+  }
+
+  // --- tracé d'une pièce au clic : angles droits par défaut (Maj = libre), pas de 5 cm,
+  // alignement sur le 1er point, longueur tapée au clavier, fermeture sur le 1er point ---
+  function withPreview(d) {
+    if (!d.raw) return { ...d, preview: null };
+    const pts = d.pts, first = pts[0], last = pts[pts.length - 1], tol = d.tol || 10;
+    if (pts.length >= 3 && !d.typed && Math.hypot(d.raw.x - first.x, d.raw.y - first.y) < tol) return { ...d, preview: { ...first, close: true } };
+    let p = { x: Math.round(d.raw.x / 5) * 5, y: Math.round(d.raw.y / 5) * 5 };
+    if (last) {
+      let horiz = Math.abs(p.x - last.x) >= Math.abs(p.y - last.y);
+      if (!d.shift) {
+        if (horiz) { p.y = last.y; if (pts.length >= 2 && Math.abs(p.x - first.x) < tol) p.x = first.x; }
+        else { p.x = last.x; if (pts.length >= 2 && Math.abs(p.y - first.y) < tol) p.y = first.y; }
+      }
+      const len = Number(d.typed);
+      if (d.typed && len > 0) {
+        const dx = p.x - last.x, dy = p.y - last.y, n = Math.hypot(dx, dy);
+        p = n > 0 ? { x: Math.round(last.x + (dx / n) * len), y: Math.round(last.y + (dy / n) * len) } : { x: last.x + len, y: last.y };
+      }
+    }
+    if (pts.length >= 3 && p.x === first.x && p.y === first.y) p = { ...p, close: true };
+    return { ...d, preview: p };
+  }
+  function drawAddPoint(d) {
+    const p = d.preview;
+    if (!p) return;
+    if (p.close) { finishDraw(d.pts); return; }
+    const last = d.pts[d.pts.length - 1];
+    if (last && last.x === p.x && last.y === p.y) return;
+    setDraw(withPreview({ ...d, pts: [...d.pts, { x: p.x, y: p.y }], typed: "" }));
+  }
+  function finishDraw(pts) {
+    if (pts.length < 3) return;
+    setRooms((rs) => rs.map((r) => (r.id !== activeRoomId ? r : { ...r, vertices: orientRoom(pts.map((q) => ({ x: q.x, y: q.y }))) })));
+    setDraw(null);
+  }
+  function startDraw() { setSelectedUid(null); setSelectedWallIndex(null); setWallEditIndex(null); setDraw({ pts: [], raw: null, shift: false, typed: "", tol: 10, preview: null }); }
+  const drawRef = useRef(null);
+  drawRef.current = { draw, withPreview, drawAddPoint, finishDraw };
+  useEffect(() => {
+    if (!draw) return;
+    const onKey = (e) => {
+      if (e.target instanceof HTMLElement && e.target.closest("input, select, textarea")) return;
+      const { draw: d, withPreview: wp, drawAddPoint: add, finishDraw: fin } = drawRef.current;
+      if (!d) return;
+      if (e.key === "Escape") setDraw(null);
+      else if (e.key === "Enter") { if (d.typed) add(d); else fin(d.pts); }
+      else if (e.key === "Backspace") setDraw(wp(d.typed ? { ...d, typed: d.typed.slice(0, -1) } : { ...d, pts: d.pts.slice(0, -1) }));
+      else if (/^[0-9]$/.test(e.key) && d.pts.length) setDraw(wp({ ...d, typed: (d.typed + e.key).slice(0, 5) }));
+      else return;
+      e.preventDefault();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [!!draw]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  function applyRoomShape() {
+    if (!activeRoom) return;
+    const xs = activeRoom.vertices.map((v) => v.x), ys = activeRoom.vertices.map((v) => v.y);
+    const verts = orientRoom(shapeVertices(roomShape, Math.min(...xs), Math.min(...ys)));
+    setRooms((rs) => rs.map((r) => (r.id !== activeRoomId ? r : { ...r, vertices: verts })));
+    setDraw(null);
+  }
 
   // --- reconstruire les objets 3D de la pièce active ---
   useEffect(() => {
@@ -2799,7 +2989,7 @@ export default function KitchenDesigner() {
   // --- gestion des pièces ---
   function addRoom() {
     const name = window.prompt("Nom de la nouvelle pièce", `Pièce ${rooms.length + 1}`) || `Pièce ${rooms.length + 1}`;
-    const r = { id: uid(), name, vertices: DEFAULT_VERTICES, height: 240, floor: { ...DEFAULT_FLOOR } };
+    const r = { id: uid(), name, vertices: shapeVertices({ kind: "rect", w: 400, d: 300 }), height: 240, floor: { ...DEFAULT_FLOOR } };
     setRooms((rs) => [...rs, r]);
     setActiveRoomId(r.id);
   }
@@ -3226,6 +3416,17 @@ export default function KitchenDesigner() {
         .warning { background:#fdeaea; border:1px solid #d64545; color:#8a2020; font-family:'IBM Plex Mono',monospace; font-size:11px; padding:6px 8px; border-radius:3px; margin-bottom:8px; }
         .main { flex:1; display:flex; flex-direction:column; min-width:0; background:#ffffff; }
         .editor2d-wrap { position:relative; flex:1; min-height:280px; border-bottom:1px solid #d7dde3; padding:6px; }
+        .editor2d-wrap svg { user-select:none; -webkit-user-select:none; }
+        .editor2d-wrap svg.drawing > :not(:last-child) { pointer-events:none; }
+        .plan-zoom { position:absolute; top:10px; right:10px; display:flex; align-items:center; gap:4px; background:rgba(255,255,255,.92); border:1px solid #d7dde3; border-radius:4px; padding:4px; z-index:4; }
+        .plan-zoom .btn { padding:4px 9px; min-width:30px; }
+        .plan-zoom span { font-family:'IBM Plex Mono',monospace; font-size:11px; min-width:46px; text-align:center; color:#1d2733; }
+        .draw-bar { position:absolute; left:10px; bottom:10px; right:10px; max-width:640px; display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; background:rgba(255,255,255,.95); border:1.5px solid #e2711d; border-radius:4px; padding:6px 8px; font-family:'IBM Plex Mono',monospace; font-size:11px; color:#1d2733; z-index:4; }
+        .draw-bar b { color:#e2711d; }
+        .draw-actions { display:flex; gap:4px; margin-left:auto; }
+        .draw-actions .btn { padding:4px 8px; font-size:11px; }
+        .shape-seg { display:flex; gap:4px; margin-bottom:8px; }
+        .shape-seg .btn { flex:1; }
         .wall-edit-input { position:absolute; transform:translate(-50%,-50%); width:64px; font-family:'IBM Plex Mono',monospace; font-size:12px; text-align:center; padding:3px 4px; border:1.5px solid #e2711d; border-radius:3px; background:#fff; color:#1d2733; z-index:5; }
         .viewer3d-bar { display:flex; align-items:center; justify-content:space-between; padding:8px 12px; border-bottom:1px solid #d7dde3; }
         .viewer3d-wrap { height:320px; }
@@ -3403,6 +3604,34 @@ export default function KitchenDesigner() {
                   <button className="btn" onClick={addRoom}>+ Nouvelle pièce</button>
                   <button className="btn" onClick={renameRoom}>Renommer</button>
                   <button className="btn" onClick={deleteRoom} disabled={rooms.length <= 1}>Supprimer</button>
+                </div>
+
+                <div className="section-label" style={{ marginTop: 8 }}>Forme de la pièce</div>
+                <div className="shape-seg">
+                  <button className={`btn ${roomShape.kind === "rect" ? "primary" : ""}`} onClick={() => setRoomShape((s) => ({ ...s, kind: "rect" }))}>▭ Rectangle</button>
+                  <button className={`btn ${roomShape.kind === "L" ? "primary" : ""}`} onClick={() => setRoomShape((s) => ({ ...s, kind: "L" }))}>⌐ En L</button>
+                </div>
+                <div className="field-row">
+                  <div className="field"><label>Largeur (cm)</label><input type="number" min={20} value={roomShape.w} onChange={(e) => setRoomShape((s) => ({ ...s, w: Number(e.target.value) || 0 }))} /></div>
+                  <div className="field"><label>Profondeur (cm)</label><input type="number" min={20} value={roomShape.d} onChange={(e) => setRoomShape((s) => ({ ...s, d: Number(e.target.value) || 0 }))} /></div>
+                </div>
+                {roomShape.kind === "L" && (
+                  <div className="field-row">
+                    <div className="field"><label>Découpe larg.</label><input type="number" min={10} value={roomShape.a} onChange={(e) => setRoomShape((s) => ({ ...s, a: Number(e.target.value) || 0 }))} /></div>
+                    <div className="field"><label>Découpe prof.</label><input type="number" min={10} value={roomShape.b} onChange={(e) => setRoomShape((s) => ({ ...s, b: Number(e.target.value) || 0 }))} /></div>
+                  </div>
+                )}
+                {roomShape.kind === "L" && (
+                  <div className="field"><label>Coin de la découpe</label>
+                    <select className="select" value={roomShape.corner} onChange={(e) => setRoomShape((s) => ({ ...s, corner: e.target.value }))}>
+                      <option value="nw">↖ en haut à gauche</option><option value="ne">↗ en haut à droite</option>
+                      <option value="sw">↙ en bas à gauche</option><option value="se">↘ en bas à droite</option>
+                    </select>
+                  </div>
+                )}
+                <div className="row-actions">
+                  <button className="btn primary" onClick={applyRoomShape} title="Remplace le contour de la pièce active">Appliquer la forme</button>
+                  <button className={`btn ${draw ? "primary" : ""}`} onClick={() => (draw ? setDraw(null) : startDraw())} title="Clique les angles un par un sur le plan">{draw ? "Annuler le tracé" : "✎ Tracer au clic"}</button>
                 </div>
                 <div className="field-row" style={{ marginTop: 12 }}>
                   <div className="field">
@@ -3647,10 +3876,10 @@ export default function KitchenDesigner() {
         </div>
 
         <div className="main">
-          <div className="footer-hint">{mode === "plan" ? "Plan : glisse les points ambre pour déplacer un sommet · clique un mur pour éditer sa longueur · place portes et fenêtres depuis la liste de gauche" : "Meubles : glisse un meuble pour le placer · sélectionne-le pour régler ses dimensions à droite · murs et ouvertures verrouillés (étape 1 pour les modifier)"}</div>
+          <div className="footer-hint">{mode === "plan" ? "Plan : forme rapide (rectangle, L) ou tracé au clic à gauche · glisse les points ambre pour déplacer un sommet · clique un mur pour éditer sa longueur · molette / pincer pour zoomer, glisser le fond pour déplacer la vue" : "Meubles : glisse un meuble pour le placer · sélectionne-le pour régler ses dimensions à droite · murs et ouvertures verrouillés (étape 1 pour les modifier)"}</div>
           <div className="editor2d-wrap" ref={wrapRef}>
-            <svg ref={svgRef} viewBox={`${bounds.minX} ${bounds.minY} ${bounds.w} ${bounds.h}`} width="100%" height="100%" preserveAspectRatio="xMidYMid meet" style={{ touchAction: "none" }}
-              onPointerDown={() => { setSelectedUid(null); setSelectedWallIndex(null); setWallEditIndex(null); }}>
+            <svg ref={svgRef} className={draw ? "drawing" : undefined} viewBox={`${viewBox.x} ${viewBox.y} ${viewBox.w} ${viewBox.h}`} width="100%" height="100%" preserveAspectRatio="xMidYMid meet" style={{ touchAction: "none", cursor: draw ? "crosshair" : undefined }}
+              onPointerDown={onPlanDown} onPointerMove={onPlanMove} onPointerUp={onPlanUp} onPointerCancel={onPlanUp}>
               <defs>
                 <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse">
                   <path d="M 20 0 L 0 0 0 20" fill="none" stroke="#e3e7ec" strokeWidth="0.5" />
@@ -3658,7 +3887,7 @@ export default function KitchenDesigner() {
                 {activeRoom && <FloorPatternDef id="floorpat-active" floor={activeRoom.floor || DEFAULT_FLOOR} />}
                 {activeRoom && <clipPath id="floorclip-active"><polygon points={polyPoints} /></clipPath>}
               </defs>
-              <rect x={bounds.minX} y={bounds.minY} width={bounds.w} height={bounds.h} fill="#ffffff" />
+              <rect x={viewBox.x - 2 * viewBox.w} y={viewBox.y - 2 * viewBox.h} width={5 * viewBox.w} height={5 * viewBox.h} fill={draw ? "url(#grid)" : "#ffffff"} />
               {activeRoom && (activeRoom.floor || DEFAULT_FLOOR).type === "parquet-batonrompu" ? (
                 <HerringboneFloor floor={activeRoom.floor} bounds={bounds} vertices={activeRoom.vertices} clipId="floorclip-active" />
               ) : (
@@ -3714,13 +3943,47 @@ export default function KitchenDesigner() {
                 );
               })}
 
-              {activeRoom && mode === "plan" && activeRoom.vertices.map((v, i) => (
+              {activeRoom && mode === "plan" && !draw && activeRoom.vertices.map((v, i) => (
                 <g key={i}>
                   <circle cx={v.x} cy={v.y} r={16} fill="transparent" style={{ cursor: "grab" }} onPointerDown={(e) => onVertexDown(i, e)} />
                   <circle cx={v.x} cy={v.y} r={7} fill="#ffffff" stroke="#e2711d" strokeWidth={2} vectorEffect="non-scaling-stroke" pointerEvents="none" />
                 </g>
               ))}
+
+              {draw && (() => {
+                const pts = draw.pts, pv = draw.preview, last = pts[pts.length - 1];
+                const k = viewBox.w / 600; // taille des repères proportionnelle au zoom
+                const segLen = last && pv ? Math.round(Math.hypot(pv.x - last.x, pv.y - last.y)) : 0;
+                return (
+                  <g pointerEvents="none">
+                    {pts.length > 1 && <polyline points={pts.map((q) => `${q.x},${q.y}`).join(" ")} fill="none" stroke="#e2711d" strokeWidth={2.5} vectorEffect="non-scaling-stroke" />}
+                    {last && pv && <line x1={last.x} y1={last.y} x2={pv.x} y2={pv.y} stroke="#e2711d" strokeWidth={2} strokeDasharray="6,4" vectorEffect="non-scaling-stroke" />}
+                    {pts.map((q, i) => <circle key={i} cx={q.x} cy={q.y} r={(i === 0 ? 7 : 4.5) * k} fill={i === 0 ? "#e2711d" : "#fff"} stroke="#e2711d" strokeWidth={2} vectorEffect="non-scaling-stroke" />)}
+                    {pv && <circle cx={pv.x} cy={pv.y} r={(pv.close ? 10 : 4) * k} fill={pv.close ? "rgba(226,113,29,.25)" : "#1f6f93"} stroke="#e2711d" strokeWidth={pv.close ? 2 : 0} vectorEffect="non-scaling-stroke" />}
+                    {last && pv && segLen > 0 && (
+                      <text x={(last.x + pv.x) / 2} y={(last.y + pv.y) / 2 - 8 * k} textAnchor="middle" fontSize={13 * k} fontWeight="700" fill="#e2711d" fontFamily="IBM Plex Mono, monospace" stroke="#fff" strokeWidth={3 * k} paintOrder="stroke">{draw.typed ? `${draw.typed}▏` : segLen} cm</text>
+                    )}
+                  </g>
+                );
+              })()}
             </svg>
+            <div className="plan-zoom">
+              <button className="btn" onClick={() => zoomBy(1 / 1.25)} title="Zoomer">+</button>
+              <span>{Math.round(((viewBox.ref || viewBox.w) / viewBox.w) * 100)} %</span>
+              <button className="btn" onClick={() => zoomBy(1.25)} title="Dézoomer">−</button>
+              <button className="btn" onClick={fitView} title="Cadrer toute la pièce">Ajuster</button>
+            </div>
+            {draw && (
+              <div className="draw-bar">
+                <b>Tracé de la pièce</b>
+                <span>{draw.pts.length === 0 ? "Clique le premier angle." : "Clique l'angle suivant (90° auto, Maj = libre) ou tape une longueur puis Entrée. Clique le 1er point pour fermer."}</span>
+                <span className="draw-actions">
+                  <button className="btn" disabled={!draw.pts.length} onClick={() => setDraw(withPreview({ ...draw, pts: draw.pts.slice(0, -1), typed: "" }))}>↶ Point</button>
+                  <button className="btn primary" disabled={draw.pts.length < 3} onClick={() => finishDraw(draw.pts)}>Terminer</button>
+                  <button className="btn" onClick={() => setDraw(null)}>Annuler</button>
+                </span>
+              </div>
+            )}
             {wallEditIndex != null && edges[wallEditIndex] && wallEditPos && (
               <input
                 key={wallEditIndex}
